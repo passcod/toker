@@ -5437,6 +5437,33 @@ api_key = "ak-literal-test"
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
+    #[tokio::test]
+    async fn catalogue_refresh_control_requires_its_gate_method_and_json() {
+        let dir = crate::setup::test_dir("catalog-refresh-gate");
+        let server = server_with(&dir, "http://localhost:10", "");
+        let request = |method, operation: Option<&str>, content_type: Option<&str>| {
+            let mut builder = axum::http::Request::builder()
+                .method(method)
+                .uri("/_toker/catalog/refresh");
+            if let Some(operation) = operation {
+                builder = builder.header("x-toker-control", operation);
+            }
+            if let Some(content_type) = content_type {
+                builder = builder.header("content-type", content_type);
+            }
+            builder.body(axum::body::Body::from("{}")).expect("request")
+        };
+        for denied in [
+            request("POST", None, Some("application/json")),
+            request("GET", Some("catalog-refresh"), Some("application/json")),
+            request("POST", Some("catalog-refresh"), None),
+        ] {
+            let response =
+                super::control::catalog_refresh(axum::extract::State(server.clone()), denied).await;
+            assert_eq!(response.status(), axum::http::StatusCode::FORBIDDEN);
+        }
+    }
+
     /// A failing listing is retried no sooner than the backoff, however
     /// many requests pass through meanwhile.
     #[tokio::test]
