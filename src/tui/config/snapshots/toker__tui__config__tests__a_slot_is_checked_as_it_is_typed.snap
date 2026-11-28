@@ -2,7 +2,7 @@
 source: src/tui/config/tests.rs
 expression: text
 ---
- ?   dashboard   routing   config   accounts   1 providers 5 · 2 settings · 3 schedule 3        editing · 2 providers on
+ ?   dashboard   routing   config   accounts   1 providers 5 · 2 settings · 3 schedule 3        editing · 3 providers on
 ┌SCHEDULE──────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │   setting   value                                                                                                    │
 │ ┌─ schedule  1 ───────────────────────────────────────────────────────────────────────────────────────────────────── │

@@ -360,6 +360,11 @@ The page MUST show whether a credential is set and MUST NOT show what it is, as 
 
 The page MUST show a provider whose credential does not resolve as not configured, naming the source that did not supply one.
 
+A provider that serves with the credential its client brings, as the Claude subscription does, MUST NOT be shown as not configured for having none of its own, and the page MUST NOT open on it for that.
+
+> [!NOTE]
+> Storing a key for it is an override, so the page still offers one.
+
 The page MUST show, for each of a provider's Messages bindings, its declared support for server safeguards and whether a rejection mark is held against it.
 The page MUST be able to clear that mark, as [WSAFE](../wire/safeguards.md#a-rejection-mark) specifies.
 

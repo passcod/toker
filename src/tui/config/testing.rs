@@ -7,7 +7,9 @@ use super::model::State;
 use crate::tui::control::{Command, Reply, Response};
 
 /// The configuration snapshot of a machine with five providers, one of them
-/// on and with no credential, which is what the page opens on.
+/// on and with no credential, which is what the page opens on. The
+/// subscription is on with none too, and is no fault: it serves with its
+/// client's.
 pub(super) fn snapshot_body() -> Value {
     json!({
         "providers": [
@@ -35,9 +37,9 @@ pub(super) fn snapshot_body() -> Value {
             },
             {
                 "provider": "openai_api",
-                "enabled": false,
+                "enabled": true,
                 "upstream": null,
-                "credential": {"env": null, "env_set": false, "keyring": false,
+                "credential": {"env": "OPENAI_API_KEY", "env_set": false, "keyring": false,
                                "literal_set": false}
             },
             {

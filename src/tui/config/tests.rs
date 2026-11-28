@@ -368,13 +368,13 @@ fn the_snapshot_becomes_the_rows_the_page_lists() {
 #[test]
 fn the_page_opens_on_a_provider_that_is_on_and_not_configured() {
     let state = loaded();
-    assert_eq!(state.row(), Some(provider_row(&state, "anthropic_sub")));
+    assert_eq!(state.row(), Some(provider_row(&state, "openai_api")));
 }
 
 #[test]
 fn it_opens_on_the_first_provider_when_none_is_in_trouble() {
     let mut body = snapshot_body();
-    body["providers"][1]["credential"]["keyring"] = json!(true);
+    body["providers"][3]["credential"]["keyring"] = json!(true);
     let mut state = State::default();
     state.receive(Reply::Command(
         Command::snapshot("config-snapshot"),
@@ -397,14 +397,16 @@ fn a_refresh_leaves_the_selection_and_arriving_opens_on_the_problem_again() {
         Command::snapshot("config-snapshot"),
         ok(snapshot_body()),
     ));
-    assert_eq!(state.row(), Some(provider_row(&state, "anthropic_sub")));
+    assert_eq!(state.row(), Some(provider_row(&state, "openai_api")));
 }
 
 #[test]
 fn a_provider_with_no_credential_reads_as_not_configured() {
     let state = loaded();
     let providers = &state.snapshot().expect("loaded").providers;
-    assert!(providers[1].is_not_configured());
+    assert!(providers[3].is_not_configured());
+    // The subscription serves with the bearer its client sends.
+    assert!(!providers[1].is_not_configured());
     assert!(providers[4].has_credential(), "the keyring is a source");
     // Off is not the same as not configured: nothing is asked of it.
     assert!(!providers[0].is_not_configured());
@@ -435,7 +437,7 @@ fn space_toggles_a_provider_sending_its_whole_row_without_a_credential() {
     assert_eq!(command.path, "provider");
     assert_eq!(command.control, "config-edit");
     let body = command.body.expect("a body");
-    assert_eq!(body["provider"], json!("anthropic_sub"));
+    assert_eq!(body["provider"], json!("openai_api"));
     assert_eq!(body["enabled"], json!(false), "the toggle flips it");
     // The credential moves only through its own operation, so the edit path
     // never carries one in either direction (spec: DCTRL).
@@ -651,8 +653,8 @@ fn a_credential_goes_through_its_own_operation_and_is_never_echoed() {
     assert_eq!(command.control, "config-credential");
     let body = command.body.expect("a body");
     assert_eq!(body["literal"], json!("sk-secret"));
-    assert_eq!(body["provider"], json!("anthropic_sub"));
-    assert_eq!(body["env"], json!("TOKER_ANTHROPIC_SUB_TOKEN"));
+    assert_eq!(body["provider"], json!("openai_api"));
+    assert_eq!(body["env"], json!("OPENAI_API_KEY"));
 }
 
 #[test]
@@ -964,6 +966,7 @@ fn clear_reply(status: u16) -> Reply {
 #[test]
 fn the_detail_says_each_messages_bindings_support_and_mark() {
     let mut state = loaded_with_routing();
+    on_provider(&mut state, "anthropic_sub");
     let text = frame(&state, 120, 40, false);
     assert!(
         text.contains("anthropic_sub.anthropic_messages · subscription · safeguards supported"),
@@ -1024,6 +1027,7 @@ fn c_clears_the_marks_of_the_focused_providers_bindings() {
 #[test]
 fn c_on_a_provider_with_no_mark_says_so_and_sends_nothing() {
     let mut state = loaded();
+    on_provider(&mut state, "anthropic_sub");
     assert!(press(&mut state, KeyCode::Char('c')).is_none());
     assert_eq!(
         state.error(),
@@ -1086,6 +1090,7 @@ fn a_refused_clear_stops_the_chain_and_is_reported() {
 #[test]
 fn enter_on_a_provider_asks_for_the_first_route_that_reaches_it() {
     let mut state = loaded_with_routing();
+    on_provider(&mut state, "anthropic_sub");
     assert!(press(&mut state, KeyCode::Enter).is_none());
     assert_eq!(state.take_goto().as_deref(), Some("claude-sub"));
     assert_eq!(state.take_goto(), None, "once");
@@ -1098,8 +1103,8 @@ fn enter_on_a_provider_asks_for_the_first_route_that_reaches_it() {
 #[test]
 fn switching_views_puts_the_selection_back_at_the_top() {
     let mut state = loaded();
-    state.move_selection(2);
-    assert_eq!(state.selected(), 3);
+    state.move_selection(1);
+    assert_eq!(state.selected(), 4);
     press(&mut state, KeyCode::Char('2'));
     assert_eq!(state.view(), View::Settings);
     assert_eq!(state.selected(), 0);

@@ -136,9 +136,19 @@ impl Provider {
         self.name != "codex_sub"
     }
 
+    /// The Claude subscription serves with the bearer its client sends, so a
+    /// stored one is an override and its absence is no fault
+    /// (spec: UTUI#providers).
+    fn serves_the_clients_credential(&self) -> bool {
+        self.name == "anthropic_sub"
+    }
+
     /// Enabled, and with no credential to answer with.
     pub(super) fn is_not_configured(&self) -> bool {
-        self.enabled && self.holds_a_credential() && !self.has_credential()
+        self.enabled
+            && self.holds_a_credential()
+            && !self.serves_the_clients_credential()
+            && !self.has_credential()
     }
 
     /// Whether the row carries the login handshake's settings, which only

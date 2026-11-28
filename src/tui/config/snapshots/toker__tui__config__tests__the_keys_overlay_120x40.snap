@@ -2,13 +2,13 @@
 source: src/tui/config/tests.rs
 expression: "frame(&loaded_with_routing(), 120, 40, true)"
 ---
- ?   dashboard   routing   config   accounts   1 providers 5 · 2 settings · 3 schedule                    2 providers on
+ ?   dashboard   routing   config   accounts   1 providers 5 · 2 settings · 3 schedule                    3 providers on
 ┌PROVIDERS─────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │ provider        state   credential          endpoint                 bindings   used by                              │
 │ anthropic_api   off     none                built-in                        1   3 rewrites · 1 route                 │
 │ anthropic_sub   on      none                built-in                        1   4 rewrites · 2 defaults · 1 route    │
 │ codex_sub       off     codex's own login   http://gateway.invalid          1   3 rewrites · 1 route                 │
-│ openai_api      off     none                built-in                        1   1 rewrite · 1 route                  │
+│ openai_api      on      none                built-in                        1   1 rewrite · 1 route                  │
 │ ┌KEYS─────────────────────────────────────────────────────────────────────────────────────────────────────────────┐  │
 └─│ ON EVERY TAB                                          ON SETTINGS                                               │──┘
 ┌P│ ↑/↓ j/k        select a row                           space               switch a gate or the lock             │──┐
