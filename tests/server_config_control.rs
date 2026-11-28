@@ -537,6 +537,19 @@ fn server_listing(window: Option<u64>, on: bool) -> (Server, Arc<Store>) {
         });
     }
     let store = Arc::new(Store::open(&config.db_path).unwrap());
+    if on {
+        // The stored rows are what an edit resolves the configuration from,
+        // so the provider has to be there as well as in the config.
+        store
+            .put_config_provider(&toker::store::ProviderConfigRow {
+                provider: "openrouter".to_owned(),
+                enabled: true,
+                upstream: Some("http://127.0.0.1:9/v1".to_owned()),
+                cred_env: Some("TOKER_TEST_KEY_UNSET_CONFIG_CONTROL".to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+    }
     let mut catalogs = toker::catalog::FetchedCatalogs::default();
     catalogs.set(
         "openrouter",

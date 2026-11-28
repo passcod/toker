@@ -1528,7 +1528,7 @@ async fn coordinate_policy_messages(
                 return failed.finish(&server).await;
             }
         };
-        let target = match server.registry.resolve_binding(
+        let target = match server.registry().resolve_binding(
             crate::routing::ProtocolId::AnthropicMessages,
             &next.plan.binding_id,
             next.plan.requested_model.as_deref(),
@@ -1890,7 +1890,7 @@ async fn coordinate_policy_chat(
                 return failed.finish(&server).await;
             }
         };
-        let target = match server.registry.resolve_binding(
+        let target = match server.registry().resolve_binding(
             crate::routing::ProtocolId::OpenAiChat,
             &next.plan.binding_id,
             next.plan.requested_model.as_deref(),
@@ -2364,7 +2364,7 @@ async fn coordinate_policy_responses(
                 return failed.finish(&server).await;
             }
         };
-        let target = match server.registry.resolve_binding(
+        let target = match server.registry().resolve_binding(
             crate::routing::ProtocolId::OpenAiResponses,
             &next.plan.binding_id,
             next.plan.requested_model.as_deref(),
@@ -2487,7 +2487,7 @@ api_key = "sk-test"
             .expect("the model resolves")
             .plan;
         let target = server
-            .registry
+            .registry()
             .resolve_binding(
                 ProtocolId::OpenAiChat,
                 &plan.binding_id,

@@ -93,7 +93,7 @@ pub(crate) async fn snapshot(State(server): State<Server>, request: Request) -> 
     // Each Messages binding's declared support for server safeguards and the
     // mark held against it: capability and temporary evidence, kept apart.
     let safeguards: Vec<_> = server
-        .registry
+        .registry()
         .bindings()
         .filter(|binding| {
             binding
@@ -356,7 +356,7 @@ fn largest_window(server: &Server) -> crate::store::Result<Option<u64>> {
         .clone();
     // The inventory holds the offers of configured bindings only, so a
     // provider that is off contributes nothing.
-    let inventory = crate::catalog::offers::inventory(&server.registry, &catalogs);
+    let inventory = crate::catalog::offers::inventory(&server.registry(), &catalogs);
     let declared: std::collections::HashMap<_, _> = server
         .store
         .load_models()?

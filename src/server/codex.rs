@@ -227,7 +227,7 @@ pub(crate) async fn responses(State(server): State<Server>, request: Request) ->
             stored_lane.as_ref(),
             pinned_binding
                 .as_ref()
-                .and_then(|binding| server.registry.binding(binding)),
+                .and_then(|binding| server.registry().binding(binding)),
             &facts.accounts,
             facts.now_ms,
             false,
@@ -239,7 +239,7 @@ pub(crate) async fn responses(State(server): State<Server>, request: Request) ->
             lane.as_ref(),
         ) {
             Ok(resolved) => {
-                let target = match server.registry.resolve_binding(
+                let target = match server.registry().resolve_binding(
                     ProtocolId::OpenAiResponses,
                     &resolved.plan.binding_id,
                     Some(requested_model.as_str()),
@@ -716,7 +716,7 @@ pub(crate) async fn prepare(
     // Refreshing is local preparation. A failure does not start an attempt and
     // must therefore precede the coordinator's sent-target observation.
     let now = now_ms() / 1000;
-    let Some(codex) = server.codex_turn.clone() else {
+    let Some(codex) = server.codex_turn().clone() else {
         return Err(Box::new(match frontend_wire {
             CodexFrontendWire::Anthropic => super::anthropic_not_configured(),
             CodexFrontendWire::OpenAiChat => super::openai_not_configured(),

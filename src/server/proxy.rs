@@ -205,7 +205,7 @@ pub(crate) async fn chat_completions(State(server): State<Server>, request: Requ
         .map(|pin| pin.binding_id.clone());
     let affinity_binding = pinned_binding_id
         .as_ref()
-        .and_then(|binding_id| server.registry.binding(binding_id));
+        .and_then(|binding_id| server.registry().binding(binding_id));
     // Provider-owned state belongs to the binding that produced it, which
     // only a pin records. A lane with no pin resolves as a new one does:
     // refusing instead would never recover, since the client replays the
@@ -240,7 +240,7 @@ pub(crate) async fn chat_completions(State(server): State<Server>, request: Requ
         lane.as_ref(),
     ) {
         Ok(resolved) => {
-            let target = match server.registry.resolve_binding(
+            let target = match server.registry().resolve_binding(
                 ProtocolId::OpenAiChat,
                 &resolved.plan.binding_id,
                 Some(model.as_str()),

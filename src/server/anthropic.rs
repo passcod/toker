@@ -173,7 +173,7 @@ pub(crate) async fn unmatched(State(server): State<Server>, request: Request) ->
     );
     let default = match server.resolve_policy_model_free(&facts, &credentials) {
         Ok(binding_id) => match server
-            .registry
+            .registry()
             .resolve_binding_model_free(ProtocolId::AnthropicMessages, &binding_id)
         {
             Ok(target) => target,
@@ -376,7 +376,7 @@ async fn usage_path(server: Server, request: Request, path: &'static str) -> Res
             );
             match server.resolve_policy_first_candidate(&facts, &credentials) {
                 Ok(plan) => {
-                    target = match server.registry.resolve_binding(
+                    target = match server.registry().resolve_binding(
                         ProtocolId::AnthropicMessages,
                         &plan.binding_id,
                         model.as_deref(),
@@ -479,7 +479,7 @@ async fn usage_path(server: Server, request: Request, path: &'static str) -> Res
                             false,
                         );
                     }
-                    target = match server.registry.resolve_binding(
+                    target = match server.registry().resolve_binding(
                         ProtocolId::AnthropicMessages,
                         &first.binding_id,
                         models.first().map(String::as_str),
@@ -616,7 +616,7 @@ async fn usage_path(server: Server, request: Request, path: &'static str) -> Res
                 cold_lane.as_ref(),
                 pinned_binding
                     .as_ref()
-                    .and_then(|binding| server.registry.binding(binding)),
+                    .and_then(|binding| server.registry().binding(binding)),
                 &facts.accounts,
                 facts.now_ms,
                 class == crate::policy::RequestClass::Compaction,
@@ -628,7 +628,7 @@ async fn usage_path(server: Server, request: Request, path: &'static str) -> Res
                 lane.as_ref(),
             ) {
                 Ok(resolved) => {
-                    target = match server.registry.resolve_binding(
+                    target = match server.registry().resolve_binding(
                         ProtocolId::AnthropicMessages,
                         &resolved.plan.binding_id,
                         model.as_deref(),
@@ -1762,7 +1762,7 @@ fn safeguards_retry_possible(
         return false;
     };
     let declared = server
-        .registry
+        .registry()
         .binding(&ctx.binding_id)
         .and_then(|binding| binding.canonical_backend())
         .map(|backend| backend.capabilities().server_safeguards);
@@ -1856,7 +1856,7 @@ fn cold_compaction_target(
     facts.compaction_evidence = Some(compaction_evidence(server, request, lane, facts.now_ms));
     let pinned = lane
         .and_then(|lane| lane.pin.as_ref())
-        .and_then(|pin| server.registry.binding(&pin.binding_id));
+        .and_then(|pin| server.registry().binding(&pin.binding_id));
     let lane_facts = server.lane_facts(lane, pinned, &facts.accounts, facts.now_ms, true);
     server
         .resolve_policy_attempt(&facts, credentials, lane, lane_facts.as_ref())
@@ -1921,7 +1921,7 @@ async fn transparent_administrative(server: Server, request: Request) -> Respons
     );
     let target = match server.resolve_policy_model_free(&facts, &credentials) {
         Ok(binding_id) => match server
-            .registry
+            .registry()
             .resolve_binding_model_free(ProtocolId::AnthropicMessages, &binding_id)
         {
             Ok(target) => target,
@@ -2122,7 +2122,7 @@ pub(crate) async fn forward_canonical_messages(
     // The dialect tags what the canonical form retains but does not model.
     let dialect = record
         .as_ref()
-        .and_then(|ctx| ctx.server.registry.binding(&ctx.binding_id))
+        .and_then(|ctx| ctx.server.registry().binding(&ctx.binding_id))
         .map(|binding| binding.dialect())
         .filter(|dialect| {
             matches!(

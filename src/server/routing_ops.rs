@@ -234,8 +234,8 @@ impl Server {
         Ok(ControlBasis {
             active_revision,
             state: self.store.load_routing_policy_state()?,
-            inventory: crate::catalog::offers::inventory(&self.registry, &catalogs),
-            availability: super::availability_for(&self.registry, &catalogs),
+            inventory: crate::catalog::offers::inventory(&self.registry(), &catalogs),
+            availability: super::availability_for(&self.registry(), &catalogs),
             inventory_generation: crate::catalog::fetched::snapshot_generation(&catalogs),
         })
     }
@@ -374,7 +374,7 @@ impl Server {
         let scope = ActivationScope::NewAndColdLanes;
         let impacts = self.routing_lane_impacts_locked(now_ms())?;
         require_cache_consent(&impacts, scope, false)?;
-        let policy = compile_control_policy(document, &self.registry, &basis.inventory)?;
+        let policy = compile_control_policy(document, &self.registry(), &basis.inventory)?;
         let activation = self
             .store
             .activate_policy_revision(&ActivatePolicyRevision {
@@ -475,7 +475,7 @@ impl Server {
         // `preview`: the same failure had two wire shapes, and the terminal
         // read both.
         let document = edit.apply_validated(&basis.active_revision.document)?;
-        let compilation = compile_control(&document, &self.registry, &basis.inventory);
+        let compilation = compile_control(&document, &self.registry(), &basis.inventory);
         // Info and warning findings ride along with a policy that compiled,
         // so validation shows the notes (an unconfigured binding, an offer the
         // catalogue lacks) the same way it shows the errors.
@@ -504,7 +504,7 @@ impl Server {
             PreviewAgainst::Active => {
                 let compilation = crate::policy::runtime::compile_stored_revision(
                     &basis.active_revision,
-                    &self.registry,
+                    &self.registry(),
                     &basis.inventory,
                 );
                 let diagnostics = compilation.diagnostics().to_vec();
@@ -518,7 +518,7 @@ impl Server {
             }
             PreviewAgainst::Edit(edit) => {
                 let document = edit.apply_validated(&basis.active_revision.document)?;
-                let compilation = compile_control(&document, &self.registry, &basis.inventory);
+                let compilation = compile_control(&document, &self.registry(), &basis.inventory);
                 let diagnostics = compilation.diagnostics().to_vec();
                 (
                     compilation
@@ -535,7 +535,7 @@ impl Server {
                     .ok_or(RoutingControlError::MissingRevision(*revision_id))?;
                 let compilation = crate::policy::runtime::compile_stored_revision(
                     &revision,
-                    &self.registry,
+                    &self.registry(),
                     &basis.inventory,
                 );
                 let diagnostics = compilation.diagnostics().to_vec();
@@ -568,7 +568,7 @@ impl Server {
                             Some(lane),
                             lane.pin
                                 .as_ref()
-                                .and_then(|pin| self.registry.binding(&pin.binding_id)),
+                                .and_then(|pin| self.registry().binding(&pin.binding_id)),
                             &Default::default(),
                             now,
                             false,
@@ -667,13 +667,13 @@ impl Server {
         let basis = self.control_basis_locked()?;
         Self::expect_active_revision(&basis, expected_revision_id)?;
         let document = edit.apply_validated(&basis.active_revision.document)?;
-        let edited = compile_control(&document, &self.registry, &basis.inventory);
+        let edited = compile_control(&document, &self.registry(), &basis.inventory);
         let diagnostics = edited.diagnostics().to_vec();
         let edited = edited
             .into_policy()
             .map_err(RoutingControlError::Compilation)?;
         let active =
-            compile_stored_policy(&basis.active_revision, &self.registry, &basis.inventory)?;
+            compile_stored_policy(&basis.active_revision, &self.registry(), &basis.inventory)?;
         let now = now_ms();
         let since_ms = now - ROUTING_WINDOW_MS;
         let rows = self

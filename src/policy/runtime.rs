@@ -183,7 +183,7 @@ pub enum PolicyRuntimeError {
 /// revision cache misses, generation changes, and circuit invalidation.
 pub struct PolicyRuntime {
     store: Arc<Store>,
-    topology: RouteRegistry,
+    topology: RwLock<RouteRegistry>,
     state: RwLock<RuntimeState>,
     revisions: Mutex<RevisionCache>,
     circuits: Mutex<HashMap<HealthCircuitKey, OpenCircuit>>,
@@ -239,7 +239,7 @@ impl PolicyRuntime {
     ) -> Self {
         Self {
             store,
-            topology,
+            topology: RwLock::new(topology),
             state: RwLock::new(RuntimeState {
                 current: CurrentPolicy {
                     revision_id: revision.revision_id,
@@ -257,6 +257,24 @@ impl PolicyRuntime {
             circuits: Mutex::new(HashMap::new()),
             mutation: Mutex::new(()),
         }
+    }
+
+    /// Replace the topology revisions compile against, as an edit to the
+    /// providers does. Revisions compiled against the old one are dropped, so
+    /// the next capture of each compiles afresh.
+    pub fn replace_topology(&self, topology: RouteRegistry) {
+        let _mutation = self
+            .mutation
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *self
+            .topology
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = topology;
+        *self
+            .revisions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = RevisionCache::default();
     }
 
     pub fn capture(&self) -> Arc<PolicySnapshot> {
@@ -434,7 +452,14 @@ impl PolicyRuntime {
                 .ok_or(PolicyRuntimeError::MissingRevision(revision_id))?;
             let activation_scope = stored.activation_scope;
             let forced_cache_transition = stored.forced_cache_transition;
-            let compilation = compile_stored_revision(&stored, &self.topology, &evidence.inventory);
+            let compilation = compile_stored_revision(
+                &stored,
+                &self
+                    .topology
+                    .read()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                &evidence.inventory,
+            );
             let policy = compilation
                 .into_policy()
                 .map_err(|_| PolicyRuntimeError::Compilation(revision_id))?;

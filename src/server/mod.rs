@@ -429,6 +429,16 @@ impl ConfigCell {
     }
 }
 
+/// What the enabled providers amount to: the bindings they serve, and the
+/// codex backend concretely, as the translation branch needs
+/// [`crate::providers::codex::CodexSub`]'s own methods (auth-for-turn, the
+/// codex header block) that the trait does not carry. Same allocation as the
+/// registry's codex provider.
+struct LiveProviders {
+    registry: Arc<RouteRegistry>,
+    codex_turn: Option<Arc<CodexSub>>,
+}
+
 /// The running proxy: config, ledger, upstream client, backend providers,
 /// and the learned model store, cloned cheaply into every request handler.
 #[derive(Clone)]
@@ -471,12 +481,13 @@ pub struct Server {
     /// The enabled provider bindings and implemented frontend-to-backend
     /// routes. Policy picks the binding; handlers turn it into a concrete
     /// model target here.
-    pub(crate) registry: RouteRegistry,
-    /// The codex subscription backend, concretely — the translation
-    /// branch needs [`crate::providers::codex::CodexSub`]'s own methods
-    /// (auth-for-turn, the codex header block) that the trait does not
-    /// carry. Same allocation as [`Server::codex_sub`].
-    pub(crate) codex_turn: Option<Arc<CodexSub>>,
+    /// An edit to a provider builds another set, so a handler reads it
+    /// through [`Server::registry`] and [`Server::codex_turn`] and holds what
+    /// it read for the whole request.
+    providers: Arc<std::sync::RwLock<Arc<LiveProviders>>>,
+    /// Where stored credentials are read, kept for the providers an edit
+    /// builds.
+    secrets: Arc<dyn SecretStore>,
     /// In-flight usage-path requests (the anthropic `/v1/messages`
     /// non-ping ones and the openai chat completions — a running request
     /// holds the machine awake regardless of protocol): the sleep lock's
@@ -551,61 +562,7 @@ impl Server {
         config.validate_retained()?;
         let http = upstream_client(UPSTREAM_IDLE_TIMEOUT)?;
         let local_accounts = crate::accounts::LocalAccounts::at_home(now_ms());
-        let openrouter = config.openrouter.as_ref().map(|openrouter| {
-            Arc::new(OpenRouter::new(
-                openrouter.upstream.clone(),
-                openrouter.api_key(|| {
-                    secrets::read_key(secrets.clone(), "openrouter", KEYRING_READ_TIMEOUT)
-                }),
-            )) as Arc<dyn Provider>
-        });
-        let openai_api = config.openai_api.as_ref().map(|api| {
-            Arc::new(OpenAiApi::new(
-                api.upstream.clone(),
-                api.api_key(|| {
-                    secrets::read_key(secrets.clone(), "openai_api", KEYRING_READ_TIMEOUT)
-                }),
-            )) as Arc<dyn Provider>
-        });
-        let anthropic_sub = config.anthropic_sub.as_ref().map(|sub| {
-            Arc::new(AnthropicSub::new(
-                sub.upstream.clone(),
-                sub.oauth_token(|| {
-                    secrets::read_key(secrets.clone(), "anthropic_sub", KEYRING_READ_TIMEOUT)
-                }),
-                sub.claude_credentials_path.clone(),
-            )) as Arc<dyn Provider>
-        });
-        let anthropic_api = config.anthropic_api.as_ref().map(|api| {
-            Arc::new(AnthropicApi::new(
-                api.upstream.clone(),
-                api.api_key(|| {
-                    secrets::read_key(secrets.clone(), "anthropic_api", KEYRING_READ_TIMEOUT)
-                }),
-            )) as Arc<dyn Provider>
-        });
-        let codex_turn = match &config.codex_sub {
-            Some(codex) => Some(Arc::new(CodexSub::new(
-                codex.upstream.clone(),
-                codex.originator.clone(),
-                codex.auth_path.clone(),
-                codex.refresh_url.clone(),
-                codex.client_version.clone(),
-                codex.version_probe,
-            )?)),
-            None => None,
-        };
-        let codex_sub = codex_turn.clone().map(|codex| codex as Arc<dyn Provider>);
-        let providers = [
-            openrouter.clone(),
-            openai_api.clone(),
-            anthropic_sub.clone(),
-            anthropic_api.clone(),
-            codex_sub.clone(),
-        ]
-        .into_iter()
-        .flatten();
-        let registry = RouteRegistry::new(providers);
+        let (registry, codex_turn) = build_providers(&config, &secrets)?;
 
         // The lock exists only while the toggle is
         // on, and an unavailable platform says so once, at startup —
@@ -692,8 +649,11 @@ impl Server {
             http,
             local_accounts: Arc::new(local_accounts),
             upstream_accounts: upstream_accounts.then(Arc::default),
-            registry,
-            codex_turn,
+            providers: Arc::new(std::sync::RwLock::new(Arc::new(LiveProviders {
+                registry: Arc::new(registry),
+                codex_turn,
+            }))),
+            secrets,
             binding_learning,
             catalogs: Arc::new(std::sync::RwLock::new(initial_catalogs)),
             catalog_dir,
@@ -711,6 +671,29 @@ impl Server {
             policy_runtime,
             safeguards_marks: Arc::new(std::sync::RwLock::new(safeguards_marks)),
         })
+    }
+
+    /// The enabled provider bindings and implemented frontend-to-backend
+    /// routes, as they stand now.
+    /// One enabled provider, by id.
+    pub(crate) fn provider(&self, id: &str) -> Option<Arc<dyn Provider>> {
+        self.registry().provider(id).cloned()
+    }
+
+    pub(crate) fn registry(&self) -> Arc<RouteRegistry> {
+        self.live_providers().registry.clone()
+    }
+
+    /// The codex subscription backend, where it is enabled.
+    pub(crate) fn codex_turn(&self) -> Option<Arc<CodexSub>> {
+        self.live_providers().codex_turn.clone()
+    }
+
+    fn live_providers(&self) -> Arc<LiveProviders> {
+        self.providers
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     /// The bindings holding a server safeguards rejection mark.
@@ -757,7 +740,7 @@ impl Server {
     /// credential does.
     pub(crate) fn clear_safeguards_marks_for_provider(&self, provider: &str) -> usize {
         let bindings: Vec<_> = self
-            .registry
+            .registry()
             .bindings()
             .filter(|binding| binding.provider() == provider)
             .map(|binding| binding.id().clone())
@@ -970,8 +953,8 @@ impl Server {
     /// before the route is known, needs. Any binding that serves Messages
     /// will do, since the placeholder carries no routing decision.
     pub(crate) fn pending_messages_target(&self) -> Option<ModelTarget> {
-        self.registry.bindings().find_map(|binding| {
-            self.registry
+        self.registry().bindings().find_map(|binding| {
+            self.registry()
                 .resolve_binding(ProtocolId::AnthropicMessages, binding.id(), None, "pending")
                 .ok()
         })
@@ -1000,7 +983,57 @@ impl Server {
         // Every edit comes through here, so turning the schedule or a
         // provider on or off switches the jobs in the same call.
         sync_ping_marker(&config);
+        let previous = self.config();
         self.config.replace(config);
+        self.rebuild_providers(&previous);
+    }
+
+    /// Build the providers again when an edit changed what builds them, so
+    /// enabling a provider or changing its credential reaches the requests
+    /// that follow with no restart (spec: DCONF#editing).
+    fn rebuild_providers(&self, previous: &Config) {
+        let config = self.config();
+        let touched: Vec<&str> = [
+            ("openrouter", previous.openrouter != config.openrouter),
+            ("openai_api", previous.openai_api != config.openai_api),
+            (
+                "anthropic_sub",
+                previous.anthropic_sub != config.anthropic_sub,
+            ),
+            (
+                "anthropic_api",
+                previous.anthropic_api != config.anthropic_api,
+            ),
+            ("codex_sub", previous.codex_sub != config.codex_sub),
+        ]
+        .into_iter()
+        .filter_map(|(provider, touched)| touched.then_some(provider))
+        .collect();
+        if touched.is_empty() {
+            return;
+        }
+        let (registry, codex_turn) = match build_providers(&config, &self.secrets) {
+            Ok(built) => built,
+            Err(error) => {
+                tracing::error!(%error, "providers could not be rebuilt; keeping the running ones");
+                return;
+            }
+        };
+        let changed = registry
+            .bindings()
+            .filter(|binding| touched.contains(&binding.provider()))
+            .map(|binding| binding.id().clone())
+            .collect();
+        let catalogs = self
+            .catalogs
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let live = LiveProviders {
+            registry: Arc::new(registry),
+            codex_turn,
+        };
+        self.reproject(catalogs, Some((live, changed)));
     }
 
     pub(crate) fn routing_snapshot(&self) -> anyhow::Result<RoutingControlSnapshot> {
@@ -1030,7 +1063,7 @@ impl Server {
             .with_safeguards_marks(&self.safeguards_marks());
         let lane_impacts = self.routing_lane_impacts_locked(now)?;
         let publications = self.store.load_publications()?;
-        let active_policy = compile_stored_policy(&revision, &self.registry, &inventory).ok();
+        let active_policy = compile_stored_policy(&revision, &self.registry(), &inventory).ok();
         let (pinned, revision_lanes, at_risk) = self.pinned_lanes(now)?;
         let hit_counts = self.store.routing_hit_counts(now)?;
         let learning = crate::policy::LearningView::snapshot(self.binding_learning.as_ref());
@@ -1089,7 +1122,7 @@ impl Server {
             // known. A still-live pinned lane with a binding no longer in the
             // current topology is conservatively warm for activation consent:
             // unknown never proves cold.
-            match cache_temperature(&lane, self.registry.binding(&pin.binding_id), None, now) {
+            match cache_temperature(&lane, self.registry().binding(&pin.binding_id), None, now) {
                 crate::policy::CacheTemperature::Warm => impacts.warm += 1,
                 crate::policy::CacheTemperature::Cold => impacts.cold += 1,
                 crate::policy::CacheTemperature::Unknown => {
@@ -1128,7 +1161,7 @@ impl Server {
                 continue;
             };
             let temperature =
-                cache_temperature(&lane, self.registry.binding(&pin.binding_id), None, now);
+                cache_temperature(&lane, self.registry().binding(&pin.binding_id), None, now);
             // Moving a lane onto another revision costs the cache of one that
             // is warm, or not provably cold. Its name is its session's, or
             // its key where it has none.
@@ -1630,10 +1663,11 @@ impl Server {
         frontend: ProtocolId,
         now_ms: i64,
     ) -> crate::policy::CredentialSnapshot {
-        self.registry
+        let registry = self.registry();
+        registry
             .bindings()
             .filter_map(|binding| {
-                let provider = self.registry.provider(binding.provider())?;
+                let provider = registry.provider(binding.provider())?;
                 let state = provider.credential_availability(headers, frontend, now_ms / 1000);
                 let evidence = match state {
                     crate::providers::CredentialAvailability::KnownMissingOrExpired => {
@@ -1701,7 +1735,7 @@ impl Server {
         frontend: ProtocolId,
     ) -> std::collections::BTreeMap<String, i64> {
         let provider = crate::accounts::ACCOUNTED_PROVIDER;
-        let Some(backend) = self.registry.provider(provider) else {
+        let Some(backend) = self.provider(provider) else {
             return Default::default();
         };
         let credential = quota_gate::request_credential(self, backend.as_ref(), headers, frontend);
@@ -2180,23 +2214,48 @@ impl Server {
     /// Replace catalogue state and every immutable projection derived from it as
     /// one update. In-flight observations retain the old snapshot.
     fn replace_catalogs(&self, next: FetchedCatalogs) {
+        self.reproject(next, None);
+    }
+
+    /// Replace the catalogues and, where `providers` is given, the providers
+    /// with the bindings they changed, and everything derived from both, in
+    /// one step under the control lock.
+    fn reproject(
+        &self,
+        next: FetchedCatalogs,
+        providers: Option<(
+            LiveProviders,
+            std::collections::BTreeSet<crate::policy::BindingId>,
+        )>,
+    ) {
         let _control = self
             .routing_control
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let inventory = offers::inventory(&self.registry, &next);
-        let availability = availability_for(&self.registry, &next);
+        let mut changed_providers = std::collections::BTreeSet::new();
+        if let Some((live, changed)) = providers {
+            self.policy_runtime
+                .replace_topology((*live.registry).clone());
+            *self
+                .providers
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Arc::new(live);
+            changed_providers = changed;
+        }
+        let inventory = offers::inventory(&self.registry(), &next);
+        let availability = availability_for(&self.registry(), &next);
         let publication_generation = fetched::snapshot_generation(&next);
         let mut catalogs = self
             .catalogs
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let changed_catalogue_bindings =
-            changed_catalogue_bindings(&self.registry, &catalogs, &next);
+        let mut changed_catalogue_bindings =
+            changed_catalogue_bindings(&self.registry(), &catalogs, &next);
+        changed_catalogue_bindings.extend(changed_providers);
         // A refresh clears the mark even where the listing came back the
         // same: the next ask then probes the upstream again.
         self.clear_safeguards_marks(&refreshed_catalogue_bindings(
-            &self.registry,
+            &self.registry(),
             &catalogs,
             &next,
         ));
@@ -2215,8 +2274,12 @@ impl Server {
                 return;
             }
         };
-        match crate::policy::runtime::compile_stored_revision(&revision, &self.registry, &inventory)
-            .into_policy()
+        match crate::policy::runtime::compile_stored_revision(
+            &revision,
+            &self.registry(),
+            &inventory,
+        )
+        .into_policy()
         {
             Ok(policy) => {
                 let generation = publication_generation;
@@ -2269,7 +2332,7 @@ impl Server {
     /// did not hand to toker).
     fn catalog_sources(&self) -> Vec<fetched::CatalogSource> {
         let mut sources = Vec::new();
-        if let Some(openrouter) = self.registry.provider("openrouter") {
+        if let Some(openrouter) = self.provider("openrouter") {
             sources.push(fetched::CatalogSource {
                 provider: "openrouter",
                 // The upstream base already includes `/v1`, so the
@@ -2280,7 +2343,7 @@ impl Server {
                 fetch: true,
             });
         }
-        if let Some(openai) = self.registry.provider("openai_api") {
+        if let Some(openai) = self.provider("openai_api") {
             let mut headers = HeaderMap::new();
             openai.inject_auth(&mut headers);
             for value in headers.values_mut() {
@@ -2294,9 +2357,8 @@ impl Server {
             });
         }
         if let Some(anthropic) = self
-            .registry
             .provider("anthropic_sub")
-            .or_else(|| self.registry.provider("anthropic_api"))
+            .or_else(|| self.provider("anthropic_api"))
         {
             // The stored API key when there is one. Without it toker
             // holds no anthropic credential, and the source reads the
@@ -2307,7 +2369,7 @@ impl Server {
             };
             sources.push(source);
         }
-        if let Some(codex) = &self.codex_turn {
+        if let Some(codex) = &self.codex_turn() {
             sources.push(fetched::CatalogSource {
                 provider: "codex_sub",
                 // The codex CLI's own request shape: the version the
@@ -2415,7 +2477,7 @@ impl Server {
     /// The `anthropic_api` backend's stored key as the listing's
     /// headers, marked sensitive; `None` without that backend or a key.
     fn stored_anthropic_key(&self) -> Option<HeaderMap> {
-        let api = self.registry.provider("anthropic_api")?;
+        let api = self.provider("anthropic_api")?;
         let mut headers = HeaderMap::new();
         api.inject_auth(&mut headers);
         if headers.is_empty() {
@@ -2797,6 +2859,68 @@ fn compile_stored_policy(
             diagnostics.len()
         )
     })
+}
+
+/// Build the providers the configuration enables, reading each stored
+/// credential once. The result is what a request resolves against until an
+/// edit to a provider builds another.
+fn build_providers(
+    config: &Config,
+    secrets: &Arc<dyn SecretStore>,
+) -> anyhow::Result<(RouteRegistry, Option<Arc<CodexSub>>)> {
+    let openrouter = config.openrouter.as_ref().map(|openrouter| {
+        Arc::new(OpenRouter::new(
+            openrouter.upstream.clone(),
+            openrouter
+                .api_key(|| secrets::read_key(secrets.clone(), "openrouter", KEYRING_READ_TIMEOUT)),
+        )) as Arc<dyn Provider>
+    });
+    let openai_api = config.openai_api.as_ref().map(|api| {
+        Arc::new(OpenAiApi::new(
+            api.upstream.clone(),
+            api.api_key(|| secrets::read_key(secrets.clone(), "openai_api", KEYRING_READ_TIMEOUT)),
+        )) as Arc<dyn Provider>
+    });
+    let anthropic_sub = config.anthropic_sub.as_ref().map(|sub| {
+        Arc::new(AnthropicSub::new(
+            sub.upstream.clone(),
+            sub.oauth_token(|| {
+                secrets::read_key(secrets.clone(), "anthropic_sub", KEYRING_READ_TIMEOUT)
+            }),
+            sub.claude_credentials_path.clone(),
+        )) as Arc<dyn Provider>
+    });
+    let anthropic_api = config.anthropic_api.as_ref().map(|api| {
+        Arc::new(AnthropicApi::new(
+            api.upstream.clone(),
+            api.api_key(|| {
+                secrets::read_key(secrets.clone(), "anthropic_api", KEYRING_READ_TIMEOUT)
+            }),
+        )) as Arc<dyn Provider>
+    });
+    let codex_turn = match &config.codex_sub {
+        Some(codex) => Some(Arc::new(CodexSub::new(
+            codex.upstream.clone(),
+            codex.originator.clone(),
+            codex.auth_path.clone(),
+            codex.refresh_url.clone(),
+            codex.client_version.clone(),
+            codex.version_probe,
+        )?)),
+        None => None,
+    };
+    let codex_sub = codex_turn.clone().map(|codex| codex as Arc<dyn Provider>);
+    let providers = [
+        openrouter.clone(),
+        openai_api.clone(),
+        anthropic_sub.clone(),
+        anthropic_api.clone(),
+        codex_sub.clone(),
+    ]
+    .into_iter()
+    .flatten();
+    let registry = RouteRegistry::new(providers);
+    Ok((registry, codex_turn))
 }
 
 fn availability_for(registry: &RouteRegistry, catalogs: &FetchedCatalogs) -> AvailabilitySnapshot {
@@ -3213,6 +3337,48 @@ mod tests {
         server_with(dir, "http://localhost:10", "")
     }
 
+    /// Enabling a provider reaches routing at once: the daemon used to
+    /// keep answering "provider unconfigured" for it until a restart.
+    // spec: DCONF#editing
+    #[test]
+    fn enabling_a_provider_reaches_routing_without_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("toker.toml"),
+            "awake = false\ndb_path = \":memory:\"\n[providers.openrouter]\nupstream = \"http://localhost:9/v1\"\n",
+        )
+        .unwrap();
+        let config = Config::load_from(&dir.path().join("toker.toml")).unwrap();
+        let store = Arc::new(Store::open(":memory:").unwrap());
+        let server = Server::with_seams(config, store, Seams::isolated()).unwrap();
+        let sub = crate::routing::ANTHROPIC_SUB_MESSAGES.id().clone();
+        let configured = |server: &Server| {
+            server
+                .policy_runtime
+                .capture()
+                .availability()
+                .get(&sub)
+                .map(|live| matches!(live.configured, crate::policy::Evidence::Positive(_)))
+        };
+        assert!(server.provider("anthropic_sub").is_none());
+        assert_eq!(configured(&server), Some(false));
+
+        std::fs::write(
+            dir.path().join("toker.toml"),
+            "awake = false\ndb_path = \":memory:\"\n[providers.openrouter]\nupstream = \"http://localhost:9/v1\"\n[providers.anthropic_sub]\n",
+        )
+        .unwrap();
+        server.replace_config(Config::load_from(&dir.path().join("toker.toml")).unwrap());
+
+        assert!(server.provider("anthropic_sub").is_some());
+        assert_eq!(configured(&server), Some(true));
+
+        // Staying quiet: an edit touching no provider builds nothing.
+        let before = server.registry();
+        server.replace_config((*server.config()).clone());
+        assert!(Arc::ptr_eq(&before, &server.registry()));
+    }
+
     /// [`server`], with the anthropic upstream and extra config blocks
     /// given.
     fn server_with(dir: &std::path::Path, anthropic: &str, extra: &str) -> Server {
@@ -3533,7 +3699,7 @@ api_key = "sk-test"
             Seams::isolated(),
         )
         .expect("scratch server builds");
-        crate::policy::legacy::document(&scratch.config(), &scratch.registry)
+        crate::policy::legacy::document(&scratch.config(), &scratch.registry())
             .expect("legacy document")
     }
 
@@ -3748,7 +3914,7 @@ api_key = "sk-proj-test"
         forced_cache_transition: bool,
         model: &str,
     ) -> i64 {
-        let mut document = crate::policy::legacy::document(&server.config(), &server.registry)
+        let mut document = crate::policy::legacy::document(&server.config(), &server.registry())
             .expect("legacy document");
         let route_id =
             crate::policy::RouteId::new("route-openai_api-openai_chat_completions").unwrap();
@@ -3791,15 +3957,15 @@ api_key = "sk-proj-test"
             })
             .expect("insert revision");
         let catalogs = crate::catalog::FetchedCatalogs::default();
-        let inventory = crate::catalog::offers::inventory(&server.registry, &catalogs);
-        let policy = crate::policy::compile(document, &server.registry, &inventory)
+        let inventory = crate::catalog::offers::inventory(&server.registry(), &catalogs);
+        let policy = crate::policy::compile(document, &server.registry(), &inventory)
             .into_policy()
             .expect("policy compiles");
         server.policy_runtime.replace_active(
             &revision,
             Arc::new(policy),
             Arc::new(inventory),
-            Arc::new(super::availability_for(&server.registry, &catalogs)),
+            Arc::new(super::availability_for(&server.registry(), &catalogs)),
             &std::collections::BTreeSet::new(),
         );
         revision.revision_id
@@ -3834,7 +4000,7 @@ api_key = "sk-proj-test"
         let snapshot = runtime.capture();
         let route_id =
             crate::policy::RouteId::new("route-openai_api-openai_chat_completions").unwrap();
-        let mut document = crate::policy::legacy::document(&server.config(), &server.registry)
+        let mut document = crate::policy::legacy::document(&server.config(), &server.registry())
             .expect("legacy document");
         for default in &mut document.defaults {
             if matches!(
@@ -3895,7 +4061,7 @@ api_key = "sk-proj-test"
             })
             .expect("insert revision");
         let inventory = snapshot.inventory().clone();
-        let policy = crate::policy::compile(document, &server.registry, &inventory)
+        let policy = crate::policy::compile(document, &server.registry(), &inventory)
             .into_policy()
             .expect("policy compiles");
         runtime.replace_active(
@@ -4567,7 +4733,7 @@ api_key = "sk-proj-test"
         let make_record = |session: &str, binding: &str, model: &str| {
             let binding_id = BindingId::new(binding).expect("binding");
             let target = server
-                .registry
+                .registry()
                 .resolve_binding(ProtocolId::OpenAiChat, &binding_id, Some(model), model)
                 .expect("configured translated Chat target");
             let pin = PinIdentity {
@@ -5113,7 +5279,7 @@ api_key = "ak-literal-test"
         let cache = dir.join("models-cache");
         server.catalog_dir.set(cache.clone()).expect("unset");
         let sub = server
-            .registry
+            .registry()
             .provider("anthropic_sub")
             .cloned()
             .expect("sub");
@@ -5163,7 +5329,7 @@ api_key = "ak-literal-test"
             .set(dir.join("models-cache"))
             .expect("unset");
         let sub = server
-            .registry
+            .registry()
             .provider("anthropic_sub")
             .cloned()
             .expect("sub");
@@ -5194,7 +5360,7 @@ api_key = "ak-literal-test"
         let (seen, upstream) = models_upstream(axum::http::StatusCode::OK).await;
         let server = server_with(&dir, &upstream, "");
         let sub = server
-            .registry
+            .registry()
             .provider("anthropic_sub")
             .cloned()
             .expect("sub");
@@ -5224,13 +5390,13 @@ api_key = "ak-literal-test"
             .set(keyed_dir.join("models-cache"))
             .expect("unset");
         let api = keyed
-            .registry
+            .registry()
             .provider("anthropic_api")
             .cloned()
             .expect("api");
         keyed.borrow_catalog_credential(api.as_ref(), &bearer("t"));
         let keyed_sub = keyed
-            .registry
+            .registry()
             .provider("anthropic_sub")
             .cloned()
             .expect("sub");
@@ -5252,8 +5418,8 @@ api_key = "ak-literal-test"
 
         let dir = crate::setup::test_dir("compaction-lane-cold");
         let server = server(&dir);
-        let binding = server
-            .registry
+        let registry = server.registry();
+        let binding = registry
             .bindings()
             .find(|binding| binding.id_str() == "anthropic_sub.anthropic_messages")
             .unwrap();
@@ -5308,8 +5474,8 @@ api_key = "ak-literal-test"
 
         let dir = crate::setup::test_dir("cache-temperature");
         let server = server(&dir);
-        let binding = server
-            .registry
+        let registry = server.registry();
+        let binding = registry
             .bindings()
             .find(|binding| binding.id_str() == "openrouter.openrouter_chat_completions")
             .unwrap();
@@ -5367,8 +5533,8 @@ api_key = "ak-literal-test"
             super::cache_temperature(&lane, Some(binding), None, now),
             CacheTemperature::Unknown
         );
-        let no_ttl = server
-            .registry
+        let registry = server.registry();
+        let no_ttl = registry
             .bindings()
             .find(|binding| binding.id_str() == "anthropic_sub.anthropic_messages")
             .unwrap();
@@ -5492,11 +5658,11 @@ api_key = "ak-literal-test"
         let empty = crate::catalog::FetchedCatalogs::default();
         let mut openrouter = crate::catalog::FetchedCatalogs::default();
         openrouter.set("openrouter", one_model_catalogue(10));
-        let changed = super::changed_catalogue_bindings(&server.registry, &empty, &openrouter);
+        let changed = super::changed_catalogue_bindings(&server.registry(), &empty, &openrouter);
         assert_eq!(
             changed,
             server
-                .registry
+                .registry()
                 .bindings()
                 .filter(|binding| binding.provider() == "openrouter")
                 .map(|binding| binding.id().clone())
@@ -5505,11 +5671,12 @@ api_key = "ak-literal-test"
 
         let mut anthropic = openrouter.clone();
         anthropic.set("anthropic", one_model_catalogue(10));
-        let changed = super::changed_catalogue_bindings(&server.registry, &openrouter, &anthropic);
+        let changed =
+            super::changed_catalogue_bindings(&server.registry(), &openrouter, &anthropic);
         assert_eq!(
             changed,
             server
-                .registry
+                .registry()
                 .bindings()
                 .filter(|binding| matches!(binding.provider(), "anthropic_sub" | "anthropic_api"))
                 .map(|binding| binding.id().clone())
@@ -5538,16 +5705,18 @@ api_key = "ak-literal-test"
                 models: vec![],
             },
         );
-        assert!(super::changed_catalogue_bindings(&server.registry, &missing, &empty).is_empty());
+        assert!(super::changed_catalogue_bindings(&server.registry(), &missing, &empty).is_empty());
         assert!(
-            super::changed_catalogue_bindings(&server.registry, &empty, &newer_empty).is_empty()
+            super::changed_catalogue_bindings(&server.registry(), &empty, &newer_empty).is_empty()
         );
 
         let mut present = crate::catalog::FetchedCatalogs::default();
         present.set("openrouter", one_model_catalogue(20));
-        assert!(!super::changed_catalogue_bindings(&server.registry, &empty, &present).is_empty());
         assert!(
-            !super::changed_catalogue_bindings(&server.registry, &present, &missing).is_empty()
+            !super::changed_catalogue_bindings(&server.registry(), &empty, &present).is_empty()
+        );
+        assert!(
+            !super::changed_catalogue_bindings(&server.registry(), &present, &missing).is_empty()
         );
     }
 
@@ -5567,7 +5736,7 @@ api_key = "ak-literal-test"
             },
         );
         assert_eq!(
-            super::availability_for(&server.registry, &catalogs)
+            super::availability_for(&server.registry(), &catalogs)
                 .get(&binding)
                 .unwrap()
                 .catalogue,
@@ -5575,7 +5744,7 @@ api_key = "ak-literal-test"
         );
         catalogs.set("openrouter", one_model_catalogue(20));
         assert_eq!(
-            super::availability_for(&server.registry, &catalogs)
+            super::availability_for(&server.registry(), &catalogs)
                 .get(&binding)
                 .unwrap()
                 .catalogue,
@@ -5592,7 +5761,7 @@ api_key = "ak-literal-test"
         let dir = crate::setup::test_dir("served-mark");
         let server = server(&dir);
         let target = server
-            .registry
+            .registry()
             .resolve_binding_model_free(
                 ProtocolId::AnthropicMessages,
                 crate::routing::ANTHROPIC_SUB_MESSAGES.id(),
