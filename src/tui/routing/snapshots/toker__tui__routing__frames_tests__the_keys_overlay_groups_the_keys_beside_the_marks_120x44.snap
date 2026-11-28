@@ -1,6 +1,5 @@
 ---
 source: src/tui/routing/frames_tests.rs
-assertion_line: 62
 expression: "frame(&state, 120, 44, true)"
 ---
  ?   dashboard   routing   config   accounts   1 presentations → 2 rewrites 14 → 3 defaults → 4 routes ›      rev 9 live
@@ -33,17 +32,17 @@ expression: "frame(&state, 120, 44, true)"
 ││ enter      go to the row the trace names               slug                    the name a client lists it under    ││
 ││ t          trace another                               ${model_id}             a listed model's provider id        ││
 ││                                                        as                      the picker tier it is listed under  ││
-││ IN AN EDIT                                             published               written to the client's settings    ││
-││ ↑/↓        move between fields                         unprefixed              a client using no /f/<name> profile ││
-││ ←/→        change the value                                                                                        ││
-││ tab        complete a name                             REVISIONS AND THE HEADER                                    ││
-└│ ↓ enter    pick a record from a field's list           + ~ - ↕                 added, changed, removed, moved      │┘
- │ space      toggle                                      live                    the revision serving new lanes      │
- │ alt+↑/↓    move a list item or candidate               warm · cold             a lane's prompt cache live · lapsed │
- │ ctrl+d     remove a list item                          [m] reversed            armed: press again to go ahead      │
- │ ctrl+s     save, once nothing is refused               N lanes on rev M        warm lanes still on an older rev    │
- │ esc        cancel                                      claude pending          settings lag, failed or unsupported │
- │                                                        no policy yet           the live revision holds no record   │
- │                                                        → ·                     lookup order; models, history apart │
- │                                                        ‹ ›                     tabs scrolled out of the strip      │
+││ ON MODELS                                              published               written to the client's settings    ││
+││ R          fetch model catalogues now                  unprefixed              a client using no /f/<name> profile ││
+││                                                                                                                    ││
+││ IN AN EDIT                                             REVISIONS AND THE HEADER                                    ││
+└│ ↑/↓        move between fields                         + ~ - ↕                 added, changed, removed, moved      │┘
+ │ ←/→        change the value                            live                    the revision serving new lanes      │
+ │ tab        complete a name                             warm · cold             a lane's prompt cache live · lapsed │
+ │ ↓ enter    pick a record from a field's list           [m] reversed            armed: press again to go ahead      │
+ │ space      toggle                                      N lanes on rev M        warm lanes still on an older rev    │
+ │ alt+↑/↓    move a list item or candidate               claude pending          settings lag, failed or unsupported │
+ │ ctrl+d     remove a list item                          no policy yet           the live revision holds no record   │
+ │ ctrl+s     save, once nothing is refused               → ·                     lookup order; models, history apart │
+ │ esc        cancel                                      ‹ ›                     tabs scrolled out of the strip      │
  └? or esc close──────────────────────────────────────────────────────────────────────────────────────────────────────┘
