@@ -218,6 +218,7 @@ fn configured_catalogue_sources(config: &crate::config::Config) -> BTreeSet<&'st
 
 fn rows_for_profile(
     policy: &crate::policy::CompiledPolicy,
+    inventory: &offers::OfferInventory,
     profile: Option<&ProfileId>,
 ) -> anyhow::Result<Vec<Row>> {
     policy
@@ -228,13 +229,31 @@ fn rows_for_profile(
                 return None;
             };
             let behaves_as = behaves_as.as_ref()?;
+            let catalogue = presentation
+                .route()
+                .exact_offer()
+                .and_then(|(binding, model)| inventory.get(binding, model));
+            let listing_name = catalogue.and_then(|offer| {
+                offer.raw["display_name"]
+                    .as_str()
+                    .or_else(|| offer.raw["name"].as_str())
+                    .filter(|name| !name.trim().is_empty())
+            });
+            let listing_description = catalogue
+                .and_then(|offer| offer.raw["description"].as_str())
+                .filter(|description| !description.trim().is_empty());
             Some(Row {
                 model: presentation.slug().to_owned(),
                 label: presentation
                     .label()
+                    .or(listing_name)
                     .unwrap_or_else(|| presentation.slug())
                     .to_owned(),
-                description: presentation.description().unwrap_or_default().to_owned(),
+                description: presentation
+                    .description()
+                    .or(listing_description)
+                    .unwrap_or_default()
+                    .to_owned(),
                 behaves_as: behaves_as.to_owned(),
             })
         })
@@ -258,11 +277,14 @@ struct IncompatibleClaudeProfile {
 /// Claude Code has one user settings file even when toker serves several
 /// Anthropic profiles. A profile-local presentation is publishable only when
 /// every profile projects the same rows as the unprefixed/protocol view.
-fn policy_rows(policy: &crate::policy::CompiledPolicy) -> anyhow::Result<Vec<Row>> {
+fn policy_rows(
+    policy: &crate::policy::CompiledPolicy,
+    inventory: &offers::OfferInventory,
+) -> anyhow::Result<Vec<Row>> {
     let claude = ProfileId::new("claude")?;
-    let shared = rows_for_profile(policy, Some(&claude))?;
+    let shared = rows_for_profile(policy, inventory, Some(&claude))?;
     for profile in policy.anthropic_profiles() {
-        let rows = rows_for_profile(policy, Some(&profile))?;
+        let rows = rows_for_profile(policy, inventory, Some(&profile))?;
         if rows != shared {
             return Err(IncompatibleClaudeProfile {
                 profile: profile.as_str().to_owned(),
@@ -301,7 +323,7 @@ fn cached_policy_rows(
                 diagnostics.len()
             )
         })?;
-    Ok((policy_rows(&policy)?, publication))
+    Ok((policy_rows(&policy, &inventory)?, publication))
 }
 
 /// What one sync did.
@@ -546,6 +568,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn policy_picker_rows_use_catalogue_display_text_for_existing_presentations() {
+        let binding = crate::routing::OPENROUTER_MESSAGES;
+        let inventory = offers::OfferInventory::from_offers([offers::BackendOffer {
+            binding_id: binding.id().clone(),
+            provider: "openrouter".to_owned(),
+            backend_model_id: "example/model".to_owned(),
+            binding: binding.clone(),
+            context_window: None,
+            chronology: None,
+            fetched_at_ms: 1,
+            raw: json!({"name": "Example Model", "description": "A useful example"}),
+        }]);
+        let document: crate::policy::PolicyDocument = serde_json::from_value(json!({
+            "format_version": crate::policy::CURRENT_FORMAT_VERSION,
+            "presentations": [{
+                "id": "example",
+                "scope": {"kind": "protocol", "protocol": "anthropic_messages"},
+                "slug": "openrouter/example/model",
+                "shadow_native": true,
+                "source": {"kind": "exact_offer", "binding_id": binding.id(), "model_id": "example/model"},
+                "metadata": {"adapter": "claude", "behaves_as": "claude-sonnet-5"},
+            }],
+        }))
+        .unwrap();
+        let registry = RouteRegistry::configured_bindings([binding.id().clone()]);
+        let compiled = crate::policy::compile(document.validate().unwrap(), &registry, &inventory)
+            .into_policy()
+            .unwrap();
+        let rows = policy_rows(&compiled, &inventory).unwrap();
+        assert_eq!(rows[0].label, "Example Model");
+        assert_eq!(rows[0].description, "A useful example");
+    }
+
+    #[test]
     fn legacy_picker_identity_adoption_is_limited_to_the_old_prefix() {
         let dir = crate::test_support::tempdir("picker-legacy-ownership-");
         let settings = dir.join("settings.json");
@@ -642,7 +698,7 @@ mod tests {
                 .into_policy()
                 .unwrap();
 
-        let error = policy_rows(&compiled).unwrap_err();
+        let error = policy_rows(&compiled, &offers::OfferInventory::default()).unwrap_err();
         assert!(error.downcast_ref::<IncompatibleClaudeProfile>().is_some());
     }
 

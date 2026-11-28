@@ -139,6 +139,7 @@ A reconciliation MUST recompute the inventory generation over the cached catalog
 Where that generation differs from the one recorded, it MUST fail before touching the file.
 
 It MUST compile that revision against that inventory and render the rows from the presentations that carry the metadata the client needs.
+For an exact or selected offer, a picker row MUST use the offer's display name and description where the presentation does not set them.
 
 Where one settings file must serve several profiles and they project different rows, no single file can represent the policy, so the row MUST become unsupported and the file MUST be left untouched.
 

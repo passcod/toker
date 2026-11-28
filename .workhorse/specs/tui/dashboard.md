@@ -330,8 +330,11 @@ The models tab MUST show the classifiers, the upgrade policies with the evidence
 It MUST be able to [promote](../routing/models.md#promotion) a learned model.
 It MUST be able to request a catalogue refresh and show the result for each enabled source.
 It MUST let the operator select several exact catalogue offers across bindings and publish them to Claude in one routing edit.
+It MUST distinguish offers already presented to Claude and identify bindings that cannot serve Claude requests.
+It MUST refuse to mark an offer on such a binding and name a compatible binding of the same provider where one exists.
 The operator MUST choose one Claude behavior tier for the selection before saving.
 The generated presentations MUST use distinct slugs and identifiers, preserve existing presentations, and be published through the normal post-activation picker sync.
+Their labels and descriptions MUST use the catalogue's display name and description where available.
 Where a generated slug is the selected offer's own native name, its presentation MUST consent to shadowing that name.
 
 ## The configuration pages

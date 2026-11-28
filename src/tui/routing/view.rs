@@ -766,11 +766,11 @@ mod tests {
         let mut state = page(World::AT_REST, Tab::Models);
         state.move_selection(7);
         state.move_selection(1);
-        state.show_offers(testing::OR_CHAT, 180);
+        state.show_offers(testing::SUB, 0);
         press(&mut state, crossterm::event::KeyCode::Char(' '));
         let marked = frame(&state, 120, 40);
         assert!(marked.contains("1 marked"));
-        assert!(marked.contains("● openai/gpt-4-turbo-preview"));
+        assert!(marked.contains("● claude-opus-4-7"));
         press(&mut state, crossterm::event::KeyCode::Char('P'));
         let chooser = frame(&state, 120, 40);
         assert!(chooser.contains("PUBLISH IN CLAUDE"));

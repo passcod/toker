@@ -16,6 +16,7 @@ use super::form::{Context, Form, Outcome, Purpose};
 use super::history::{self, Armed};
 use super::trace::{Picking, Subject, Trace};
 use super::{models_tab, routes, rules, template};
+use crate::routing::{ProtocolId, ROUTES};
 use crate::tui::control::{Command, Reply, Response};
 
 /// How many rows a page key moves a selection.
@@ -643,6 +644,38 @@ impl State {
         offers
     }
 
+    /// The compiler uses this same declared edge for an exact presentation.
+    pub(super) fn claude_routable(binding: &str) -> bool {
+        ROUTES.iter().any(|route| {
+            route.frontend() == ProtocolId::AnthropicMessages && route.binding().id_str() == binding
+        })
+    }
+
+    pub(super) fn offer_presented(&self, offer: &Value) -> bool {
+        let provider = text(offer, "binding_id").split('.').next().unwrap_or("");
+        let slug = format!("{provider}/{}", text(offer, "model_id"));
+        let Some(snapshot) = self.snapshot.as_ref() else {
+            return false;
+        };
+        data::active(snapshot).is_some_and(|active| {
+            array(active, "presentations").iter().any(|row| {
+                text(row, "slug") == slug
+                    && (text(row, "scope") == "anthropic_messages"
+                        || text(row, "scope").ends_with("/anthropic_messages"))
+                    && text(row, "desired") == "listed"
+            })
+        }) || data::policy(snapshot).is_some_and(|policy| {
+            array(policy, "presentations").iter().any(|row| {
+                row["enabled"] != false
+                    && text(&row["scope"], "protocol") == "anthropic_messages"
+                    && (text(row, "slug") == slug
+                        || (text(&row["source"], "kind") == "exact_offer"
+                            && text(&row["source"], "binding_id") == text(offer, "binding_id")
+                            && text(&row["source"], "model_id") == text(offer, "model_id")))
+            })
+        })
+    }
+
     /// The form that has the focus, whichever kind it is.
     fn form_mut(&mut self) -> Option<&mut Form> {
         match (&mut self.editing, &mut self.modal) {
@@ -1209,6 +1242,24 @@ impl State {
         match key.code {
             KeyCode::Char(' ') if self.tab == Tab::Models && self.models.focus == Panel::Offers => {
                 if let Some(offer) = self.offers_shown().get(self.models.offers_at) {
+                    let binding = text(offer, "binding_id");
+                    if !Self::claude_routable(binding) {
+                        let provider = binding.split('.').next().unwrap_or(binding);
+                        let alternative = self.offer_bindings().into_iter().find(|candidate| {
+                            candidate.starts_with(provider) && Self::claude_routable(candidate)
+                        });
+                        self.error = Some(match alternative {
+                            Some(candidate) => {
+                                format!("{binding} cannot serve Claude; use {candidate}")
+                            }
+                            None => format!("{binding} cannot serve Claude"),
+                        });
+                        return None;
+                    }
+                    if self.offer_presented(offer) {
+                        self.notice = Some("already presented to Claude".to_owned());
+                        return None;
+                    }
                     let key = (
                         text(offer, "binding_id").to_owned(),
                         text(offer, "model_id").to_owned(),
@@ -1447,6 +1498,10 @@ impl State {
         let mut operations = Vec::new();
         let mut skipped = 0;
         for (binding, model) in &self.models.marked {
+            if !Self::claude_routable(binding) {
+                self.error = Some(format!("{binding} cannot serve Claude"));
+                return None;
+            }
             let provider = binding.split('.').next().unwrap_or(binding);
             let slug = format!("{provider}/{model}");
             if !offers.contains(&(binding.clone(), model.clone())) || !slugs.insert(slug.clone()) {
@@ -1461,7 +1516,15 @@ impl State {
                 "id": id,
                 "scope": {"kind": "protocol", "protocol": "anthropic_messages"},
                 "slug": slug,
-                "label": format!("{model} ({provider})"),
+                "label": array(snapshot, "offers").iter()
+                    .find(|offer| text(offer, "binding_id") == binding && text(offer, "model_id") == model)
+                    .and_then(|offer| offer["name"].as_str())
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or(model),
+                "description": array(snapshot, "offers").iter()
+                    .find(|offer| text(offer, "binding_id") == binding && text(offer, "model_id") == model)
+                    .and_then(|offer| offer["description"].as_str())
+                    .filter(|description| !description.trim().is_empty()),
                 "enabled": true,
                 // The picker row uses the provider's native slug; the
                 // policy must consent to shadowing that same offer.
@@ -2507,6 +2570,7 @@ mod tests {
         for model in ["gpt-a", "gpt-b"] {
             offers.push(serde_json::json!({
                 "binding_id": "codex_sub.codex_responses", "model_id": model,
+                "name": format!("Display {model}"), "description": format!("Description {model}"),
                 "chronology_ms": 1,
             }));
         }
@@ -2531,6 +2595,11 @@ mod tests {
         assert_eq!(operations.as_array().expect("operations").len(), 2);
         assert_eq!(operations[0]["kind"], "add_presentation");
         assert_eq!(operations[0]["presentation"]["slug"], "codex_sub/gpt-a");
+        assert_eq!(operations[0]["presentation"]["label"], "Display gpt-a");
+        assert_eq!(
+            operations[0]["presentation"]["description"],
+            "Description gpt-a"
+        );
         assert_eq!(operations[1]["presentation"]["slug"], "codex_sub/gpt-b");
         assert_eq!(operations[0]["presentation"]["shadow_native"], true);
         assert_eq!(
@@ -2557,12 +2626,15 @@ mod tests {
     #[test]
     fn offer_marks_follow_the_binding_and_model_across_catalogues() {
         let mut state = loaded(World::AT_REST);
+        state.snapshot.as_mut().unwrap()["offers"].as_array_mut().unwrap().push(
+            serde_json::json!({"binding_id": testing::OR_MESSAGES, "provider": "openrouter", "model_id": "example/model"})
+        );
         state.set_tab(Tab::Models);
         state.models.focus = Panel::Offers;
         state.show_offers(testing::SUB, 0);
         press(&mut state, KeyCode::Char(' '));
         let first = state.models.marked.iter().next().unwrap().clone();
-        state.show_offers(testing::OR_CHAT, 180);
+        state.show_offers(testing::OR_MESSAGES, 0);
         press(&mut state, KeyCode::Char(' '));
         assert_eq!(state.models.marked.len(), 2);
         assert!(state.models.marked.contains(&first));
@@ -2570,6 +2642,45 @@ mod tests {
         press(&mut state, KeyCode::Char(' '));
         assert_eq!(state.models.marked.len(), 1);
         assert!(!state.models.marked.contains(&first));
+    }
+
+    #[test]
+    fn offers_show_presented_state_and_refuse_bindings_without_a_claude_route() {
+        let mut state = loaded(World::AT_REST);
+        let offers = state.snapshot.as_mut().unwrap()["offers"]
+            .as_array_mut()
+            .unwrap();
+        offers.push(serde_json::json!({"binding_id": testing::OR_MESSAGES, "provider": "openrouter", "model_id": "example/model"}));
+        state.snapshot.as_mut().unwrap()["derived"]["active"]["presentations"].as_array_mut().unwrap().push(
+            serde_json::json!({"slug": "openrouter/example/model", "scope": "anthropic_messages", "desired": "listed"})
+        );
+        state.set_tab(Tab::Models);
+        state.models.focus = Panel::Offers;
+        state.show_offers(testing::OR_MESSAGES, 0);
+        let (_, lines) = super::models_tab::offer_lines(&state);
+        assert!(format!("{:?}", lines[0]).contains("✓"));
+        press(&mut state, KeyCode::Char(' '));
+        assert!(state.models.marked.is_empty());
+        state.show_offers(testing::OR_CHAT, 0);
+        press(&mut state, KeyCode::Char(' '));
+        assert!(state.models.marked.is_empty());
+        assert!(state.error().unwrap().contains(testing::OR_MESSAGES));
+    }
+
+    #[test]
+    fn an_exact_offer_presented_under_a_custom_slug_is_already_done() {
+        let mut state = loaded(World::AT_REST);
+        let offer = serde_json::json!({"binding_id": testing::SUB, "model_id": "claude-opus-4-7"});
+        state.snapshot.as_mut().unwrap()["active_revision"]["policy"]["presentations"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "custom", "enabled": true,
+                "scope": {"kind": "protocol", "protocol": "anthropic_messages"},
+                "slug": "my-favourite-model",
+                "source": {"kind": "exact_offer", "binding_id": testing::SUB, "model_id": "claude-opus-4-7"},
+            }));
+        assert!(state.offer_presented(&offer));
     }
 
     #[test]

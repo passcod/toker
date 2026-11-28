@@ -320,7 +320,7 @@ fn compaction_line(active: &Value, focused: bool) -> Lines {
     )]
 }
 
-fn offer_lines(state: &State) -> (String, Vec<Line<'static>>) {
+pub(super) fn offer_lines(state: &State) -> (String, Vec<Line<'static>>) {
     let offers = state.offers_shown();
     let bindings = state.offer_bindings();
     let binding = bindings
@@ -332,10 +332,16 @@ fn offer_lines(state: &State) -> (String, Vec<Line<'static>>) {
         )
         .copied()
         .unwrap_or("-");
+    let routable = State::claude_routable(binding);
+    let presented = offers
+        .iter()
+        .filter(|offer| state.offer_presented(offer))
+        .count();
     let head = format!(
-        "{binding}  {}  ·  {} marked",
+        "{}{binding}  {}  ·  {presented} presented  ·  {} marked",
+        if routable { "" } else { "no Claude route · " },
         counted(offers.len(), "offer", "offers"),
-        state.models().marked.len()
+        state.models().marked.len(),
     );
     let lines = offers
         .iter()
@@ -352,11 +358,20 @@ fn offer_lines(state: &State) -> (String, Vec<Line<'static>>) {
                 text(offer, "binding_id").to_owned(),
                 text(offer, "model_id").to_owned(),
             ));
+            let presented = state.offer_presented(offer);
             Cells::new()
                 .cell(
                     vec![Span::raw(format!(
                         "{} {}",
-                        if marked { "●" } else { " " },
+                        if !routable {
+                            "×"
+                        } else if marked {
+                            "●"
+                        } else if presented {
+                            "✓"
+                        } else {
+                            " "
+                        },
                         text(offer, "model_id")
                     ))],
                     43,

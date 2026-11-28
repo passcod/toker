@@ -38,7 +38,10 @@ pub(super) const IN_A_TRACE: [(&str, &str); 2] = [
     ("t", "trace another"),
 ];
 
-pub(super) const IN_MODELS: [(&str, &str); 1] = [("R / space", "fetch catalogues / mark an offer")];
+pub(super) const IN_MODELS: [(&str, &str); 2] = [
+    ("R / space", "fetch catalogues / mark an offer"),
+    ("✓ / ● / ×", "presented / marked / no Claude route"),
+];
 
 pub(super) const IN_AN_EDIT: [(&str, &str); 9] = [
     ("↑/↓", "move between fields"),

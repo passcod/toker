@@ -1,6 +1,5 @@
 ---
 source: src/tui/routing/frames_tests.rs
-assertion_line: 62
 expression: "frame(&state, 120, 44, true)"
 ---
  ?   dashboard   routing   config   accounts   1 presentations → 2 rewrites 14 → 3 defaults → 4 routes ›      rev 9 live
@@ -35,15 +34,15 @@ expression: "frame(&state, 120, 44, true)"
 ││                                                        as                      the picker tier it is listed under  ││
 ││ ON MODELS                                              published               written to the client's settings    ││
 ││ R / space  fetch catalogues / mark an offer            unprefixed              a client using no /f/<name> profile ││
-││                                                                                                                    ││
-││ IN AN EDIT                                             REVISIONS AND THE HEADER                                    ││
-└│ ↑/↓        move between fields                         + ~ - ↕                 added, changed, removed, moved      │┘
- │ ←/→        change the value                            live                    the revision serving new lanes      │
- │ tab        complete a name                             warm · cold             a lane's prompt cache live · lapsed │
- │ ↓ enter    pick a record from a field's list           [m] reversed            armed: press again to go ahead      │
- │ space      toggle                                      N lanes on rev M        warm lanes still on an older rev    │
- │ alt+↑/↓    move a list item or candidate               claude pending          settings lag, failed or unsupported │
- │ ctrl+d     remove a list item                          no policy yet           the live revision holds no record   │
- │ ctrl+s     save, once nothing is refused               → ·                     lookup order; models, history apart │
- │ esc        cancel                                      ‹ ›                     tabs scrolled out of the strip      │
+││ ✓ / ● / ×  presented / marked / no Claude route                                                                    ││
+││                                                        REVISIONS AND THE HEADER                                    ││
+└│ IN AN EDIT                                             + ~ - ↕                 added, changed, removed, moved      │┘
+ │ ↑/↓        move between fields                         live                    the revision serving new lanes      │
+ │ ←/→        change the value                            warm · cold             a lane's prompt cache live · lapsed │
+ │ tab        complete a name                             [m] reversed            armed: press again to go ahead      │
+ │ ↓ enter    pick a record from a field's list           N lanes on rev M        warm lanes still on an older rev    │
+ │ space      toggle                                      claude pending          settings lag, failed or unsupported │
+ │ alt+↑/↓    move a list item or candidate               no policy yet           the live revision holds no record   │
+ │ ctrl+d     remove a list item                          → ·                     lookup order; models, history apart │
+ │ … 2 more                                                                                                           │
  └? or esc close──────────────────────────────────────────────────────────────────────────────────────────────────────┘

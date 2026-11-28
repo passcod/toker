@@ -970,16 +970,42 @@ fn revision_summary_body(revision: &PolicyRevision) -> Value {
 }
 
 fn offer_body(offer: &crate::catalog::offers::BackendOffer) -> Value {
-    // Deliberately do not project `offer.raw`: fetched provider records can
-    // gain opaque fields, while this API promises content-free safe facts.
+    // Project only the listing's display text. The rest of `raw` can gain
+    // opaque fields and must not cross the control boundary.
     json!({
         "binding_id": offer.binding_id,
         "provider": offer.provider,
         "model_id": offer.backend_model_id,
+        "name": offer.raw.get("display_name").or_else(|| offer.raw.get("name")).and_then(Value::as_str),
+        "description": offer.raw.get("description").and_then(Value::as_str),
         "context_window": offer.context_window,
         "fetched_at_ms": offer.fetched_at_ms,
         "chronology_ms": offer.chronology.map(|chronology| chronology.unix_ms()),
     })
+}
+
+#[cfg(test)]
+#[test]
+fn offer_snapshot_projects_display_text_without_opaque_provider_fields() {
+    let binding = crate::routing::OPENROUTER_MESSAGES;
+    let offer = crate::catalog::offers::BackendOffer {
+        binding_id: binding.id().clone(),
+        provider: "openrouter".to_owned(),
+        backend_model_id: "example/model".to_owned(),
+        binding,
+        context_window: None,
+        chronology: None,
+        fetched_at_ms: 1,
+        raw: json!({
+            "name": "Example Model",
+            "description": "An example model",
+            "opaque_provider_field": "not for the control snapshot",
+        }),
+    };
+    let body = offer_body(&offer);
+    assert_eq!(body["name"], "Example Model");
+    assert_eq!(body["description"], "An example model");
+    assert!(body.get("opaque_provider_field").is_none());
 }
 
 fn lane_impacts_body(impacts: &RoutingLaneImpacts) -> Value {
