@@ -639,15 +639,12 @@ async fn fetch_once(source: &CatalogSource, http: &reqwest::Client) -> anyhow::R
     let response = request
         .send()
         .await
-        .with_context(|| format!("GET {}", source.url))?;
+        .context("models endpoint request failed")?;
     let status = response.status();
     if !status.is_success() {
-        bail!("GET {} → HTTP {status}", source.url);
+        bail!("models endpoint returned HTTP {status}");
     }
-    response
-        .json()
-        .await
-        .with_context(|| format!("parsing the models response from {}", source.url))
+    response.json().await.context("parsing the models response")
 }
 
 /// Parse openrouter's listing: `{data: [{id, context_length, pricing,

@@ -179,6 +179,9 @@ pub(crate) async fn catalog_refresh(State(server): State<Server>, request: Reque
             CatalogRefreshResult::Skipped => {
                 json!({ "provider": provider, "status": "skipped", "reason": "no stored catalogue credential" })
             }
+            CatalogRefreshResult::AwaitingRequest => {
+                json!({ "provider": provider, "status": "awaiting_request" })
+            }
             CatalogRefreshResult::Failed(error) => {
                 json!({ "provider": provider, "error": error, "status": "failed" })
             }

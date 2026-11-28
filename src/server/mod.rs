@@ -470,6 +470,8 @@ pub struct Server {
     /// ms, 0 for never): the single-flight claim and the retry backoff
     /// of [`Server::borrow_catalog_credential`].
     pub(crate) catalog_borrowed_at: Arc<AtomicI64>,
+    /// One manual refresh waiting for a Claude subscription request's bearer.
+    catalog_borrow_force: Arc<std::sync::atomic::AtomicBool>,
     /// The shared upstream HTTP client. Connect and between-reads idle
     /// timeouts only — no overall deadline, so a stream lives as long as
     /// its upstream keeps talking (see [`UPSTREAM_IDLE_TIMEOUT`]).
@@ -542,6 +544,7 @@ pub struct Server {
 pub(crate) enum CatalogRefreshResult {
     Refreshed(usize),
     Skipped,
+    AwaitingRequest,
     Failed(String),
 }
 
@@ -668,6 +671,7 @@ impl Server {
             catalog_dir,
             catalog_refresh_lock: Arc::default(),
             catalog_borrowed_at: Arc::default(),
+            catalog_borrow_force: Arc::default(),
             in_flight: Arc::new(AtomicUsize::new(0)),
             awake,
             started: Instant::now(),
@@ -2470,7 +2474,14 @@ impl Server {
         let mut outcomes = Vec::new();
         for source in self.catalog_sources() {
             if !source.fetch {
-                outcomes.push((source.provider.to_owned(), CatalogRefreshResult::Skipped));
+                let result =
+                    if source.provider == "anthropic" && self.provider("anthropic_sub").is_some() {
+                        self.catalog_borrow_force.store(true, Ordering::SeqCst);
+                        CatalogRefreshResult::AwaitingRequest
+                    } else {
+                        CatalogRefreshResult::Skipped
+                    };
+                outcomes.push((source.provider.to_owned(), result));
                 continue;
             }
             match fetched::refresh_forced(&source, dir, &self.http, record::now_ms()).await {
@@ -2565,6 +2576,7 @@ impl Server {
         let Some(authorization) = incoming.get(header::AUTHORIZATION) else {
             return;
         };
+        let force = self.catalog_borrow_force.swap(false, Ordering::SeqCst);
         let now = now_ms();
         let fresh = self
             .catalogs
@@ -2577,11 +2589,13 @@ impl Server {
                 !catalog.models.is_empty()
                     && now.saturating_sub(catalog.fetched_at_ms) < fetched::CACHE_TTL_MS
             });
-        if fresh {
+        if fresh && !force {
             return;
         }
         let last = self.catalog_borrowed_at.load(Ordering::SeqCst);
-        if now.saturating_sub(last) < CATALOG_BORROW_RETRY_MS
+        if force {
+            self.catalog_borrowed_at.store(now, Ordering::SeqCst);
+        } else if now.saturating_sub(last) < CATALOG_BORROW_RETRY_MS
             || self
                 .catalog_borrowed_at
                 .compare_exchange(last, now, Ordering::SeqCst, Ordering::SeqCst)
@@ -2600,7 +2614,13 @@ impl Server {
         let source = anthropic_catalog_source(backend, headers, true);
         let server = self.clone();
         tokio::spawn(async move {
-            match fetched::refresh(&source, &dir, &server.http, now_ms()).await {
+            let _guard = server.catalog_refresh_lock.lock().await;
+            let result = if force {
+                fetched::refresh_forced(&source, &dir, &server.http, now_ms()).await
+            } else {
+                fetched::refresh(&source, &dir, &server.http, now_ms()).await
+            };
+            match result {
                 Ok(catalog) if !catalog.models.is_empty() => {
                     tracing::debug!(
                         "anthropic models catalogue refreshed on a borrowed credential: {} models",
@@ -5367,6 +5387,52 @@ api_key = "ak-literal-test"
         // retry backoff.
         server.catalog_borrowed_at.store(0, Ordering::SeqCst);
         server.borrow_catalog_credential(sub.as_ref(), &bearer("sk-ant-oat01-test"));
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_manual_borrow_fetches_once_despite_a_fresh_catalogue_and_backoff() {
+        let dir = crate::setup::test_dir("catalog-borrow-forced");
+        let (seen, upstream) = models_upstream(axum::http::StatusCode::OK).await;
+        let server = server_with(&dir, &upstream, "");
+        server
+            .catalog_dir
+            .set(dir.join("models-cache"))
+            .expect("unset");
+        server.install_catalog(
+            "anthropic",
+            crate::catalog::FetchedCatalog {
+                fetched_at_ms: super::now_ms(),
+                models: vec![crate::catalog::FetchedModel {
+                    id: "claude-sonnet-9".to_owned(),
+                    context_window: Some(200_000),
+                    chronology: None,
+                    raw: serde_json::json!({"id": "claude-sonnet-9"}),
+                }],
+            },
+        );
+        server
+            .catalog_borrowed_at
+            .store(super::now_ms(), Ordering::SeqCst);
+        let outcomes = server.refresh_catalogs_forced().await;
+        assert!(outcomes.iter().any(|(provider, result)| {
+            provider == "anthropic"
+                && matches!(result, super::CatalogRefreshResult::AwaitingRequest)
+        }));
+        let sub = server
+            .registry()
+            .provider("anthropic_sub")
+            .cloned()
+            .expect("sub");
+
+        server.borrow_catalog_credential(sub.as_ref(), &HeaderMap::new());
+        assert!(server.catalog_borrow_force.load(Ordering::SeqCst));
+        server.borrow_catalog_credential(sub.as_ref(), &bearer("test"));
+        settle(&server, &seen, 1).await;
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert!(!server.catalog_borrow_force.load(Ordering::SeqCst));
+        server.borrow_catalog_credential(sub.as_ref(), &bearer("test"));
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         assert_eq!(seen.lock().unwrap().len(), 1);
     }

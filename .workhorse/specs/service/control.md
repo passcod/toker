@@ -76,6 +76,7 @@ The publication operation MUST record only a failure or a lack of support.
 The catalogue refresh operation MUST fetch enabled sources even when their cache is fresh.
 It MUST report each source's success or failure without a credential or provider response body.
 It MUST report a source with no stored catalogue credential as skipped.
+For an enabled Claude subscription without a stored Anthropic key, it MUST arm the next request routed to that subscription to fetch the Anthropic listing despite a fresh cache or recent borrow, and MUST report that one request is needed.
 It MUST retain the previous usable catalogue for a failed source.
 
 > [!NOTE]

@@ -895,6 +895,10 @@ impl State {
                             source["models"].as_u64().unwrap_or(0)
                         )),
                         "skipped" => Some(format!("{}: skipped", text(source, "provider"))),
+                        "awaiting_request" => Some(format!(
+                            "{}: send a request to anthropic_sub to refresh",
+                            text(source, "provider")
+                        )),
                         _ => None,
                     })
                     .collect();
@@ -2227,7 +2231,7 @@ mod tests {
                 status: 200,
                 body: serde_json::json!({"sources": [
                     {"provider": "codex_sub", "status": "refreshed", "models": 4},
-                    {"provider": "anthropic", "status": "skipped"},
+                    {"provider": "anthropic", "status": "awaiting_request"},
                     {"provider": "openrouter", "status": "failed", "error": "HTTP 502"}
                 ]}),
             }),

@@ -269,6 +269,8 @@ pub fn catalog_refresh() -> anyhow::Result<()> {
                 );
             } else if source["status"] == "skipped" {
                 println!("{provider}: skipped (no stored catalogue credential)");
+            } else if source["status"] == "awaiting_request" {
+                println!("{provider}: send one Claude request routed to anthropic_sub; Toker will refresh its models listing with that subscription credential");
             } else {
                 failed = true;
                 println!(
