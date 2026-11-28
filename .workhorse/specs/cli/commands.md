@@ -31,6 +31,7 @@ Every command except `setup` MUST refuse to run while a configuration file exist
 | export | emit the ledger's rows |
 | watch-context-window | report served responses that prove a context window |
 | picker sync | write the active policy's rows into a client's settings |
+| catalog refresh | fetch enabled model catalogues now and report each source's result |
 
 Toker MUST also offer the verbs its scheduled units invoke, being the sleep-lock hold and the window ping.
 

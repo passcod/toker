@@ -52,6 +52,7 @@ A control path added later MUST require a JSON body where it mutates.
 | routing reactivate | copy a historical revision into a new active one, for new and cold lanes |
 | routing promote | mark a learned model eligible for upgrades |
 | routing publication | record a failed or unsupported publication |
+| catalog refresh | force a fetch of enabled model catalogues and report each source's result |
 | config snapshot | everything the configuration pages show, carrying no credential value |
 | config edit | apply a typed edit to a configuration row |
 | config credential | choose where a provider's credential comes from, and set the literal where that is the source |
@@ -71,6 +72,10 @@ A credential value MUST reach Toker only through the credential operation, and n
 > The edit operation then never carries a secret in either direction, so neither does anything that logs or replays it.
 
 The publication operation MUST record only a failure or a lack of support.
+
+The catalogue refresh operation MUST fetch enabled sources even when their cache is fresh.
+It MUST report each source's success or failure without a credential or provider response body.
+It MUST retain the previous usable catalogue for a failed source.
 
 > [!NOTE]
 > Only the adapter that wrote rows can state which identities it owns, so no caller may claim another's.

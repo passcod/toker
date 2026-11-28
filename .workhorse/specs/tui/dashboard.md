@@ -328,6 +328,7 @@ A move that would lose a warm cache MUST ask for a second confirmation, and the 
 The models tab MUST show the classifiers, the upgrade policies with the evidence bar each requires and the move each would make now, where cold compactions go and on which bindings, and the offers in each binding's catalogue.
 
 It MUST be able to [promote](../routing/models.md#promotion) a learned model.
+It MUST be able to request a catalogue refresh and show the result for each enabled source.
 
 ## The configuration pages
 
