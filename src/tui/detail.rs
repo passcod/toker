@@ -43,6 +43,9 @@ pub(crate) struct Detail {
     pub latest: Option<RequestRow>,
     /// The allowances the session holds, live or not.
     pub allowances: Vec<Allowance>,
+    /// The subscription account this session reached, even if its latest
+    /// request used another backend.
+    pub account_number: Option<i64>,
     /// The gated backend's last meter snapshot.
     pub meters: Option<Value>,
     /// A read that failed, said in the popup rather than tearing the
@@ -100,6 +103,7 @@ impl Detail {
             summary,
             latest,
             allowances,
+            account_number: account,
             meters,
             read_error: (!errors.is_empty()).then(|| errors.join("; ")),
         }
@@ -175,7 +179,7 @@ impl Control {
 }
 
 /// Why `control` cannot act right now, or `None` when it can. The grant
-/// controls need the gate armed, the session on the gated backend, and a
+/// controls need the gate armed, a known subscription account, and a
 /// meter reading naming a window to grant for; Close needs something
 /// held. Dismiss always can.
 pub(crate) fn availability(
@@ -187,24 +191,21 @@ pub(crate) fn availability(
     if control == Control::Dismiss {
         return None;
     }
-    if !gate_armed {
-        return Some("gate off");
-    }
-    if detail.backend() != Some(GATED_BACKEND) {
-        return Some("not on the subscription");
-    }
-    match control {
-        Control::Close => detail
+    if control == Control::Close {
+        return detail
             .live_allowances(now_ms)
             .next()
             .is_none()
-            .then_some("nothing held"),
-        _ => {
-            let grant = grant_ahead(detail.meters.as_ref().map(Meters::over), now_ms);
-            (grant.five_hour.is_none() && grant.seven_day.is_none())
-                .then_some("no meter reading yet")
-        }
+            .then_some("nothing held");
     }
+    if !gate_armed {
+        return Some("gate off");
+    }
+    if detail.account_number.is_none() {
+        return Some("no subscription account known");
+    }
+    let grant = grant_ahead(detail.meters.as_ref().map(Meters::over), now_ms);
+    (grant.five_hour.is_none() && grant.seven_day.is_none()).then_some("no meter reading yet")
 }
 
 /// The stage a request in flight is at, as the idle column says it.
@@ -770,6 +771,7 @@ mod tests {
         .expect("grant");
         let held = Detail::load(&store, "ses-detail-0001", detail.agg.as_ref());
         assert_eq!(availability(&held, Control::Close, true, NOW), None);
+        assert_eq!(availability(&held, Control::Close, false, NOW), None);
         // Once the window it covers has ended, nothing is held.
         assert_eq!(
             availability(&held, Control::Close, true, RESET5H * 1000),
@@ -777,13 +779,37 @@ mod tests {
         );
 
         let mut elsewhere = detail.clone();
-        if let Some(agg) = &mut elsewhere.agg {
-            agg.provider = Some("openrouter".to_owned());
-        }
+        elsewhere.account_number = None;
         assert_eq!(
             availability(&elsewhere, Control::Over, true, NOW),
-            Some("not on the subscription")
+            Some("no subscription account known")
         );
+    }
+
+    #[test]
+    fn switching_to_gpt_keeps_release_of_the_prior_subscription_gate_available() {
+        let (store, detail) = fixture(Some(meters(0.995)));
+        let mut gpt = bare(NOW - 30_000);
+        gpt.session_id = Some("ses-detail-0001".to_owned());
+        gpt.provider = Some("codex_sub".to_owned());
+        gpt.model = Some("gpt-example".to_owned());
+        store.record_request(&gpt).expect("record GPT turn");
+        let mut agg = detail.agg.unwrap();
+        agg.provider = Some("codex_sub".to_owned());
+        let switched = Detail::load(&store, "ses-detail-0001", Some(&agg));
+        assert_eq!(switched.backend(), Some("codex_sub"));
+        assert!(switched.account_number.is_some());
+        assert_eq!(availability(&switched, Control::Over, true, NOW), None);
+        crate::release::grant_from_tui(
+            &store,
+            "ses-detail-0001",
+            Release::Plan,
+            &GatesConfig::default(),
+            NOW,
+        )
+        .expect("release prior subscription gate");
+        let released = Detail::load(&store, "ses-detail-0001", Some(&agg));
+        assert_eq!(availability(&released, Control::Close, true, NOW), None);
     }
 
     /// The content names the session in full, the models asked for, sent

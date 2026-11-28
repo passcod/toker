@@ -191,6 +191,7 @@ A view showing an account in full MUST show both, as [ACCT](../store/accounts.md
 
 The dashboard MUST be able to grant a session the same releases a marker grants.
 The dashboard MUST write them by the same path, as [GQUOTA](../gates/quota.md#granting-a-release) specifies.
+Its release controls MUST remain available when the session changes to a different backend after using the gated subscription account.
 
 Granting the wider release MUST require a second confirmation.
 
