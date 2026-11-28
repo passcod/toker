@@ -1,5 +1,6 @@
 ---
 source: src/tui/routing/frames_tests.rs
+assertion_line: 62
 expression: "frame(&state, 120, 44, true)"
 ---
  ?   dashboard   routing   config   accounts   1 presentations → 2 rewrites 14 → 3 defaults → 4 routes ›      rev 9 live
@@ -16,7 +17,7 @@ expression: "frame(&state, 120, 44, true)"
 ││            enter drops it, esc puts it back            READINGS                                                    ││
 ││ d          delete; ctrl+s confirms, esc keeps          ok                      the first candidate serves it       ││
 ││ t          trace a request, invented or recent         no cred                 provider on, with no credential     ││
-││ p          promote a learned model, on models          off                     provider turned off                 ││
+││ p / P      promote a model / publish marked offers     off                     provider turned off                 ││
 ││ enter      open the route a row sends to               billed fallback         a later one serves it, per token    ││
 ││ r          refresh                                     unbilled fallback       a later one serves it, not billed   ││
 ││ esc        close a trace, then a route, then leave     fallback, cost unknown  a later one serves it; no price     ││
@@ -33,7 +34,7 @@ expression: "frame(&state, 120, 44, true)"
 ││ t          trace another                               ${model_id}             a listed model's provider id        ││
 ││                                                        as                      the picker tier it is listed under  ││
 ││ ON MODELS                                              published               written to the client's settings    ││
-││ R          fetch model catalogues now                  unprefixed              a client using no /f/<name> profile ││
+││ R / space  fetch catalogues / mark an offer            unprefixed              a client using no /f/<name> profile ││
 ││                                                                                                                    ││
 ││ IN AN EDIT                                             REVISIONS AND THE HEADER                                    ││
 └│ ↑/↓        move between fields                         + ~ - ↕                 added, changed, removed, moved      │┘

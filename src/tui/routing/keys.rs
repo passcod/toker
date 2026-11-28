@@ -19,7 +19,7 @@ pub(super) const ANYWHERE: [(&str, &str); 17] = [
     ("", "enter drops it, esc puts it back"),
     ("d", "delete; ctrl+s confirms, esc keeps"),
     ("t", "trace a request, invented or recent"),
-    ("p", "promote a learned model, on models"),
+    ("p / P", "promote a model / publish marked offers"),
     ("enter", "open the route a row sends to"),
     ("r", "refresh"),
     ("esc", "close a trace, then a route, then leave"),
@@ -38,7 +38,7 @@ pub(super) const IN_A_TRACE: [(&str, &str); 2] = [
     ("t", "trace another"),
 ];
 
-pub(super) const IN_MODELS: [(&str, &str); 1] = [("R", "fetch model catalogues now")];
+pub(super) const IN_MODELS: [(&str, &str); 1] = [("R / space", "fetch catalogues / mark an offer")];
 
 pub(super) const IN_AN_EDIT: [(&str, &str); 9] = [
     ("↑/↓", "move between fields"),

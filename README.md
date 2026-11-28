@@ -68,6 +68,9 @@ Run `toker picker sync --dry-run` to see what it would offer.
 Run `toker catalog refresh` to fetch enabled providers' model listings immediately, including fresh caches, and see which sources refreshed, failed or had no stored catalogue credential.
 With a Claude subscription and no stored Anthropic API key, it arms the next request routed to `anthropic_sub` to refresh the Anthropic listing using that request's credential.
 The routing page's models tab offers the same fetch with `R`.
+To add catalogue models to Claude Code's `/model` picker, open the Models tab, move into its offers panel, and press Space on each model you want.
+Use Left and Right to switch catalogues while keeping the selection, then press `P`, choose Opus, Sonnet or Haiku behavior, and press Enter.
+Toker saves the selected models as one routing revision and syncs the picker; existing rows with the same names are skipped.
 Rows for OpenRouter models route that session through OpenRouter on your OpenRouter key; everything else stays on your subscription.
 Only models that take tools are offered, but OpenRouter only guarantees Claude Code's tool use on Anthropic's models, so others may stumble on its more advanced requests.
 

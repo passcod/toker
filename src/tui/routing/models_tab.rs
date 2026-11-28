@@ -332,7 +332,11 @@ fn offer_lines(state: &State) -> (String, Vec<Line<'static>>) {
         )
         .copied()
         .unwrap_or("-");
-    let head = format!("{binding}  {}", counted(offers.len(), "offer", "offers"));
+    let head = format!(
+        "{binding}  {}  ·  {} marked",
+        counted(offers.len(), "offer", "offers"),
+        state.models().marked.len()
+    );
     let lines = offers
         .iter()
         .map(|offer| {
@@ -344,8 +348,19 @@ fn offer_lines(state: &State) -> (String, Vec<Line<'static>>) {
                 .get("chronology_ms")
                 .and_then(Value::as_i64)
                 .map_or_else(String::new, month);
+            let marked = state.models().marked.contains(&(
+                text(offer, "binding_id").to_owned(),
+                text(offer, "model_id").to_owned(),
+            ));
             Cells::new()
-                .cell(vec![Span::raw(text(offer, "model_id").to_owned())], 43)
+                .cell(
+                    vec![Span::raw(format!(
+                        "{} {}",
+                        if marked { "●" } else { " " },
+                        text(offer, "model_id")
+                    ))],
+                    43,
+                )
                 .right(vec![Span::raw(window)], 6)
                 .cell(Vec::new(), 3)
                 .raw(vec![Span::raw(since)])
@@ -472,7 +487,9 @@ pub(super) fn render(frame: &mut Frame, body: Rect, state: &State, active: &Valu
 
     let (head, offers) = offer_lines(state);
     let inner_rows = usize::from(offers_area.height).saturating_sub(cost);
-    let list_room = inner_rows.saturating_sub(1);
+    let controls_row =
+        usize::from(models.focus == Panel::Offers && state.offer_bindings().len() > 1);
+    let list_room = inner_rows.saturating_sub(1 + controls_row);
     let window = chrome::list_window(offers.len(), list_room, models.offers_at);
     let mut lines: Lines = vec![(Line::from(span(head, Style::new())), false)];
     if let Some(above) = window.above {
@@ -483,7 +500,12 @@ pub(super) fn render(frame: &mut Frame, body: Rect, state: &State, active: &Valu
             .into_iter()
             .enumerate()
             .filter(|(index, _)| window.shown.contains(index))
-            .map(|(_, line)| (line, false)),
+            .map(|(index, line)| {
+                (
+                    line,
+                    models.focus == Panel::Offers && index == models.offers_at,
+                )
+            }),
     );
     if let Some(below) = window.below {
         lines.push((Line::styled(format!("… {below} more"), dim()), false));

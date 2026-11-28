@@ -611,6 +611,25 @@ fn modal_lines(modal: &Modal) -> Vec<String> {
             ]));
             lines
         }
+        Modal::Publish { tier } => {
+            let names = ["Opus", "Sonnet", "Haiku"];
+            let mut lines =
+                vec!["Choose the Claude behavior tier for all marked offers:".to_owned()];
+            for (at, name) in names.iter().enumerate() {
+                lines.push(format!(
+                    "{} {}  {}",
+                    if at == *tier { ">" } else { " " },
+                    at + 1,
+                    name
+                ));
+            }
+            lines.push(chrome::hints(&[
+                ("↑/↓ or 1–3", "choose"),
+                ("enter", "publish"),
+                ("esc", "cancel"),
+            ]));
+            lines
+        }
     }
 }
 
@@ -739,6 +758,23 @@ mod tests {
         state.move_selection(7);
         state.show_offers(testing::OR_CHAT, 180);
         insta::assert_snapshot!(frame(&state, 120, 40));
+    }
+
+    #[test]
+    fn marking_an_offer_is_visible_with_the_tier_chooser() {
+        let mut state = page(World::AT_REST, Tab::Models);
+        state.move_selection(7);
+        state.move_selection(1);
+        state.show_offers(testing::OR_CHAT, 180);
+        press(&mut state, crossterm::event::KeyCode::Char(' '));
+        let marked = frame(&state, 120, 40);
+        assert!(marked.contains("1 marked"));
+        assert!(marked.contains("● openai/gpt-4-turbo-preview"));
+        press(&mut state, crossterm::event::KeyCode::Char('P'));
+        let chooser = frame(&state, 120, 40);
+        assert!(chooser.contains("PUBLISH IN CLAUDE"));
+        assert!(chooser.contains("1  Opus"));
+        assert!(chooser.contains("2  Sonnet"));
     }
 
     fn press(state: &mut State, code: crossterm::event::KeyCode) {

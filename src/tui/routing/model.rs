@@ -8,6 +8,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use reqwest::Method;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 use super::data::{self, array, text};
 use super::editing::{Editing, What};
@@ -114,7 +115,7 @@ pub(super) enum Panel {
 
 /// Where the models tab's focus and selections are. Only the focused panel
 /// shows a selection, and the focus moves on past a panel's edge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Models {
     pub(super) focus: Panel,
     pub(super) family: usize,
@@ -123,6 +124,8 @@ pub(super) struct Models {
     pub(super) offers_at: usize,
     /// Which binding's catalogue the offers show.
     pub(super) offers_binding: usize,
+    /// Exact offers marked for publication, across catalogue pages.
+    pub(super) marked: BTreeSet<(String, String)>,
 }
 
 impl Default for Models {
@@ -133,6 +136,7 @@ impl Default for Models {
             upgrade: 0,
             offers_at: 0,
             offers_binding: 0,
+            marked: BTreeSet::new(),
         }
     }
 }
@@ -147,6 +151,9 @@ pub(super) enum Modal {
     Form(Box<Form>),
     /// Which request to trace.
     Trace(Box<Picking>),
+    Publish {
+        tier: usize,
+    },
 }
 
 impl Modal {
@@ -159,6 +166,7 @@ impl Modal {
             Self::None => String::new(),
             Self::Form(form) => form.title().to_uppercase(),
             Self::Trace(_) => "TRACE A REQUEST".to_owned(),
+            Self::Publish { .. } => "PUBLISH IN CLAUDE".to_owned(),
         }
     }
 }
@@ -955,6 +963,9 @@ impl State {
         }
         match command.name {
             "save" => {
+                if matches!(self.modal, Modal::Publish { .. }) {
+                    self.models.marked.clear();
+                }
                 self.merge_activation(response.body);
                 self.editing = None;
                 self.modal = Modal::None;
@@ -1196,6 +1207,26 @@ impl State {
         self.notice = None;
         let armed = self.armed.take();
         match key.code {
+            KeyCode::Char(' ') if self.tab == Tab::Models && self.models.focus == Panel::Offers => {
+                if let Some(offer) = self.offers_shown().get(self.models.offers_at) {
+                    let key = (
+                        text(offer, "binding_id").to_owned(),
+                        text(offer, "model_id").to_owned(),
+                    );
+                    if !self.models.marked.remove(&key) {
+                        self.models.marked.insert(key);
+                    }
+                }
+                None
+            }
+            KeyCode::Char('P') if self.tab == Tab::Models => {
+                if self.models.marked.is_empty() {
+                    self.error = Some("mark offers with space before publishing".to_owned());
+                } else {
+                    self.modal = Modal::Publish { tier: 0 };
+                }
+                None
+            }
             KeyCode::Char('R') if self.tab == Tab::Models => {
                 self.in_flight = true;
                 Some(Command {
@@ -1338,6 +1369,121 @@ impl State {
             return None;
         }
         let operations = editing.operations();
+        self.in_flight = true;
+        Some(command(
+            "save",
+            Method::POST,
+            "save",
+            "routing-save",
+            json!({ "expected_revision_id": revision, "edit": { "operations": operations } }),
+        ))
+    }
+
+    /// Publish the marked exact offers in one revision (spec: UTUI#models).
+    fn publish_marked(&mut self) -> Option<Command> {
+        const TIERS: [&str; 3] = ["opus", "sonnet", "haiku"];
+        let Modal::Publish { tier } = self.modal else {
+            return None;
+        };
+        let tier = TIERS[tier];
+        let revision = self.active_revision_id?;
+        let snapshot = self.snapshot.as_ref()?;
+        let policy = data::policy(snapshot)?;
+        let native_prefix = format!("claude-{tier}-");
+        let behaves_as = array(snapshot, "offers")
+            .iter()
+            .filter(|offer| {
+                text(offer, "binding_id").starts_with("anthropic_")
+                    || text(offer, "binding_id").starts_with("anthropic.")
+            })
+            .filter(|offer| text(offer, "model_id").starts_with(&native_prefix))
+            .max_by_key(|offer| {
+                (
+                    offer["chronology_ms"].as_i64().unwrap_or(0),
+                    text(offer, "model_id"),
+                )
+            })
+            .map(|offer| text(offer, "model_id").to_owned())
+            .or_else(|| {
+                array(policy, "presentations")
+                    .iter()
+                    .filter_map(|record| record["metadata"]["behaves_as"].as_str())
+                    .filter(|model| model.starts_with(&native_prefix))
+                    .max()
+                    .map(str::to_owned)
+            });
+        let Some(behaves_as) = behaves_as else {
+            self.error = Some(format!(
+                "no Claude {tier} model found; refresh its catalogue first"
+            ));
+            return None;
+        };
+        let mut ids: BTreeSet<String> = array(policy, "presentations")
+            .iter()
+            .map(|record| text(record, "id").to_owned())
+            .collect();
+        let mut slugs: BTreeSet<String> = array(policy, "presentations")
+            .iter()
+            .map(|record| text(record, "slug").to_owned())
+            .collect();
+        if let Some(active) = data::active(snapshot) {
+            for record in array(active, "presentations") {
+                let template = text(record, "slug");
+                for model in array(&record["lists"], "models") {
+                    if let Some(model) = model.as_str() {
+                        slugs.insert(template.replace("${model_id}", model));
+                    }
+                }
+            }
+        }
+        let offers: BTreeSet<(String, String)> = array(snapshot, "offers")
+            .iter()
+            .map(|offer| {
+                (
+                    text(offer, "binding_id").to_owned(),
+                    text(offer, "model_id").to_owned(),
+                )
+            })
+            .collect();
+        let mut operations = Vec::new();
+        let mut skipped = 0;
+        for (binding, model) in &self.models.marked {
+            let provider = binding.split('.').next().unwrap_or(binding);
+            let slug = format!("{provider}/{model}");
+            if !offers.contains(&(binding.clone(), model.clone())) || !slugs.insert(slug.clone()) {
+                skipped += 1;
+                continue;
+            }
+            let id = (1..)
+                .map(|n| format!("claude-pick-{n}"))
+                .find(|id| ids.insert(id.clone()))
+                .unwrap();
+            operations.push(json!({"kind": "add_presentation", "presentation": {
+                "id": id,
+                "scope": {"kind": "protocol", "protocol": "anthropic_messages"},
+                "slug": slug,
+                "label": format!("{model} ({provider})"),
+                "enabled": true,
+                "source": {"kind": "exact_offer", "binding_id": binding, "model_id": model},
+                "metadata": {"adapter": "claude", "behaves_as": behaves_as},
+            }}));
+        }
+        if operations.is_empty() {
+            self.error = Some(
+                "all marked offers are already published or no longer in the catalogue".to_owned(),
+            );
+            return None;
+        }
+        if operations.len() > crate::policy::MAX_POLICY_EDIT_OPERATIONS {
+            self.error = Some(format!(
+                "choose at most {} offers per publication",
+                crate::policy::MAX_POLICY_EDIT_OPERATIONS
+            ));
+            return None;
+        }
+        if skipped > 0 {
+            self.notice = Some(format!("skipped {skipped} existing or missing offers"));
+        }
         self.in_flight = true;
         Some(command(
             "save",
@@ -1965,6 +2111,22 @@ impl State {
     }
 
     fn modal_key(&mut self, key: KeyEvent) -> Option<Command> {
+        if let Modal::Publish { tier } = &mut self.modal {
+            match key.code {
+                KeyCode::Up | KeyCode::Char('k') => *tier = (*tier + 2) % 3,
+                KeyCode::Down | KeyCode::Char('j') => *tier = (*tier + 1) % 3,
+                KeyCode::Char('1'..='3') => {
+                    *tier = match key.code {
+                        KeyCode::Char(c) => c as usize - '1' as usize,
+                        _ => unreachable!(),
+                    }
+                }
+                KeyCode::Enter => return self.publish_marked(),
+                KeyCode::Esc => self.modal = Modal::None,
+                _ => {}
+            }
+            return None;
+        }
         let modal = std::mem::take(&mut self.modal);
         let (modal, action) = match modal {
             Modal::None => (Modal::None, ModalAction::None),
@@ -1998,6 +2160,7 @@ impl State {
                 KeyCode::Esc => return None,
                 _ => (Modal::Trace(picking), ModalAction::None),
             },
+            Modal::Publish { .. } => unreachable!(),
         };
         self.modal = modal;
         match action {
@@ -2326,6 +2489,117 @@ mod tests {
             [Some(15), Some(14), Some(4), Some(7), Some(11), Some(9)]
         );
         assert_eq!(State::default().tab_count(Tab::Rewrites), None);
+    }
+
+    #[test]
+    fn marked_offers_publish_as_one_exact_claude_edit() {
+        let mut snapshot = testing::snapshot(World::AT_REST);
+        let offers = snapshot["offers"].as_array_mut().expect("offers");
+        for model in ["gpt-a", "gpt-b"] {
+            offers.push(serde_json::json!({
+                "binding_id": "codex_sub.codex_responses", "model_id": model,
+                "chronology_ms": 1,
+            }));
+        }
+        let mut state = State::default();
+        state.receive(reply("snapshot", 200, snapshot));
+        state.set_tab(Tab::Models);
+        state.models.focus = Panel::Offers;
+        state.show_offers("codex_sub.codex_responses", 0);
+        press(&mut state, KeyCode::Char(' '));
+        state.move_selection(1);
+        press(&mut state, KeyCode::Char(' '));
+        assert_eq!(state.models.marked.len(), 2);
+        press(&mut state, KeyCode::Char('P'));
+        assert!(matches!(state.modal, Modal::Publish { tier: 0 }));
+        press(&mut state, KeyCode::Char('2'));
+        let save = press(&mut state, KeyCode::Enter).expect("save");
+        let operations = ops(&save);
+        serde_json::from_value::<crate::policy::PolicyEdit>(
+            save.body.as_ref().unwrap()["edit"].clone(),
+        )
+        .expect("the daemon accepts the edit shape");
+        assert_eq!(operations.as_array().expect("operations").len(), 2);
+        assert_eq!(operations[0]["kind"], "add_presentation");
+        assert_eq!(operations[0]["presentation"]["slug"], "codex_sub/gpt-a");
+        assert_eq!(operations[1]["presentation"]["slug"], "codex_sub/gpt-b");
+        assert_eq!(
+            operations[0]["presentation"]["source"]["kind"],
+            "exact_offer"
+        );
+        assert_eq!(
+            operations[0]["presentation"]["scope"]["protocol"],
+            "anthropic_messages"
+        );
+        assert_eq!(
+            operations[0]["presentation"]["metadata"]["behaves_as"],
+            "claude-sonnet-5"
+        );
+        answer(
+            &mut state,
+            save,
+            200,
+            serde_json::json!({"active_revision": {"revision_id": 4}}),
+        );
+        assert!(state.models.marked.is_empty());
+    }
+
+    #[test]
+    fn offer_marks_follow_the_binding_and_model_across_catalogues() {
+        let mut state = loaded(World::AT_REST);
+        state.set_tab(Tab::Models);
+        state.models.focus = Panel::Offers;
+        state.show_offers(testing::SUB, 0);
+        press(&mut state, KeyCode::Char(' '));
+        let first = state.models.marked.iter().next().unwrap().clone();
+        state.show_offers(testing::OR_CHAT, 180);
+        press(&mut state, KeyCode::Char(' '));
+        assert_eq!(state.models.marked.len(), 2);
+        assert!(state.models.marked.contains(&first));
+        state.show_offers(testing::SUB, 0);
+        press(&mut state, KeyCode::Char(' '));
+        assert_eq!(state.models.marked.len(), 1);
+        assert!(!state.models.marked.contains(&first));
+    }
+
+    #[test]
+    fn publishing_skips_a_slug_already_in_the_document() {
+        let mut snapshot = testing::snapshot(World::AT_REST);
+        snapshot["offers"].as_array_mut().unwrap().extend([
+            serde_json::json!({"binding_id": "codex_sub.codex_responses", "model_id": "gpt-a"}),
+            serde_json::json!({"binding_id": "codex_sub.codex_responses", "model_id": "gpt-b"}),
+        ]);
+        snapshot["active_revision"]["policy"]["presentations"].as_array_mut().unwrap().push(
+            serde_json::json!({"id": "existing", "scope": {"kind": "protocol", "protocol": "anthropic_messages"},
+                "slug": "codex_sub/gpt-a", "source": {"kind": "exact_offer", "binding_id": "codex_sub.codex_responses", "model_id": "gpt-a"}})
+        );
+        let mut state = State::default();
+        state.receive(reply("snapshot", 200, snapshot));
+        state.set_tab(Tab::Models);
+        state.models.focus = Panel::Offers;
+        state
+            .models
+            .marked
+            .insert(("codex_sub.codex_responses".to_owned(), "gpt-a".to_owned()));
+        state
+            .models
+            .marked
+            .insert(("codex_sub.codex_responses".to_owned(), "gpt-b".to_owned()));
+        press(&mut state, KeyCode::Char('P'));
+        let save = press(&mut state, KeyCode::Enter).expect("save");
+        assert_eq!(ops(&save).as_array().unwrap().len(), 1);
+        assert_eq!(ops(&save)[0]["presentation"]["slug"], "codex_sub/gpt-b");
+        answer(
+            &mut state,
+            save,
+            422,
+            serde_json::json!({"error": "invalid_edit"}),
+        );
+        assert_eq!(
+            state.models.marked.len(),
+            2,
+            "a refusal keeps the selection"
+        );
     }
 
     #[test]
