@@ -612,19 +612,20 @@ fn modal_lines(modal: &Modal) -> Vec<String> {
             lines
         }
         Modal::Publish { tier } => {
-            let names = ["Opus", "Sonnet", "Haiku"];
+            let names = crate::picker::CLAUDE_BEHAVIOR_FAMILIES;
             let mut lines =
                 vec!["Choose the Claude behavior tier for all marked offers:".to_owned()];
             for (at, name) in names.iter().enumerate() {
+                let label = format!("{}{}", name[..1].to_uppercase(), &name[1..]);
                 lines.push(format!(
                     "{} {}  {}",
                     if at == *tier { ">" } else { " " },
                     at + 1,
-                    name
+                    label
                 ));
             }
             lines.push(chrome::hints(&[
-                ("↑/↓ or 1–3", "choose"),
+                (&format!("↑/↓ or 1–{}", names.len()), "choose"),
                 ("enter", "publish"),
                 ("esc", "cancel"),
             ]));
@@ -775,6 +776,7 @@ mod tests {
         assert!(chooser.contains("PUBLISH IN CLAUDE"));
         assert!(chooser.contains("1  Opus"));
         assert!(chooser.contains("2  Sonnet"));
+        assert!(chooser.contains("4  Fable"));
     }
 
     fn press(state: &mut State, code: crossterm::event::KeyCode) {

@@ -2230,6 +2230,30 @@ mod tests {
     }
 
     #[test]
+    fn exact_claude_picker_row_can_reuse_its_native_offer_name() {
+        let mut document = document();
+        document.presentations[0].slug = "codex_sub/gpt-a".to_owned();
+        document.presentations[0].source = PresentationSource::ExactOffer {
+            binding_id: CODEX_SUB_RESPONSES.id().clone(),
+            model_id: "gpt-a".to_owned(),
+        };
+        document.presentations[0].metadata = Some(AdapterMetadata::Claude {
+            behaves_as: Some("claude-fable-5-1".to_owned()),
+        });
+        let inventory = OfferInventory::from_offers([codex_offer("gpt-a")]);
+        let refused = compile(
+            document.clone().validate().unwrap(),
+            &topology(),
+            &inventory,
+        );
+        assert!(codes(&refused).contains(&"native-presentation-shadow-consent-required"));
+        document.presentations[0].shadow_native = true;
+        let accepted = compile(document.validate().unwrap(), &topology(), &inventory);
+        assert!(accepted.policy().is_some());
+        assert!(!codes(&accepted).contains(&"native-presentation-shadow-consent-required"));
+    }
+
+    #[test]
     fn candidate_health_circuit_durations_survive_compilation() {
         let mut document = document();
         document.routes[0].chain.first.health_circuits = vec![HealthCircuit {

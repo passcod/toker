@@ -1381,11 +1381,10 @@ impl State {
 
     /// Publish the marked exact offers in one revision (spec: UTUI#models).
     fn publish_marked(&mut self) -> Option<Command> {
-        const TIERS: [&str; 3] = ["opus", "sonnet", "haiku"];
         let Modal::Publish { tier } = self.modal else {
             return None;
         };
-        let tier = TIERS[tier];
+        let tier = crate::picker::CLAUDE_BEHAVIOR_FAMILIES[tier];
         let revision = self.active_revision_id?;
         let snapshot = self.snapshot.as_ref()?;
         let policy = data::policy(snapshot)?;
@@ -1464,6 +1463,9 @@ impl State {
                 "slug": slug,
                 "label": format!("{model} ({provider})"),
                 "enabled": true,
+                // The picker row uses the provider's native slug; the
+                // policy must consent to shadowing that same offer.
+                "shadow_native": true,
                 "source": {"kind": "exact_offer", "binding_id": binding, "model_id": model},
                 "metadata": {"adapter": "claude", "behaves_as": behaves_as},
             }}));
@@ -2113,13 +2115,19 @@ impl State {
     fn modal_key(&mut self, key: KeyEvent) -> Option<Command> {
         if let Modal::Publish { tier } = &mut self.modal {
             match key.code {
-                KeyCode::Up | KeyCode::Char('k') => *tier = (*tier + 2) % 3,
-                KeyCode::Down | KeyCode::Char('j') => *tier = (*tier + 1) % 3,
-                KeyCode::Char('1'..='3') => {
-                    *tier = match key.code {
-                        KeyCode::Char(c) => c as usize - '1' as usize,
-                        _ => unreachable!(),
-                    }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    *tier = (*tier + crate::picker::CLAUDE_BEHAVIOR_FAMILIES.len() - 1)
+                        % crate::picker::CLAUDE_BEHAVIOR_FAMILIES.len()
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    *tier = (*tier + 1) % crate::picker::CLAUDE_BEHAVIOR_FAMILIES.len()
+                }
+                KeyCode::Char(c)
+                    if ('1'..='9').contains(&c)
+                        && (c as usize - '1' as usize)
+                            < crate::picker::CLAUDE_BEHAVIOR_FAMILIES.len() =>
+                {
+                    *tier = c as usize - '1' as usize
                 }
                 KeyCode::Enter => return self.publish_marked(),
                 KeyCode::Esc => self.modal = Modal::None,
@@ -2322,6 +2330,7 @@ fn control_error(command: &Command, response: &Response) -> String {
         .unwrap_or("request_failed");
     let diagnostics = array(&response.body, "diagnostics")
         .iter()
+        .filter(|diagnostic| diagnostic["severity"] == "error")
         .take(5)
         .map(|diagnostic| {
             let text = |key: &str| diagnostic.get(key).and_then(Value::as_str).unwrap_or("?");
@@ -2523,6 +2532,7 @@ mod tests {
         assert_eq!(operations[0]["kind"], "add_presentation");
         assert_eq!(operations[0]["presentation"]["slug"], "codex_sub/gpt-a");
         assert_eq!(operations[1]["presentation"]["slug"], "codex_sub/gpt-b");
+        assert_eq!(operations[0]["presentation"]["shadow_native"], true);
         assert_eq!(
             operations[0]["presentation"]["source"]["kind"],
             "exact_offer"
@@ -2600,6 +2610,50 @@ mod tests {
             2,
             "a refusal keeps the selection"
         );
+    }
+
+    #[test]
+    fn fable_tier_uses_the_catalogued_claude_identity() {
+        let mut snapshot = testing::snapshot(World::AT_REST);
+        snapshot["offers"].as_array_mut().unwrap().extend([
+            serde_json::json!({"binding_id": "codex_sub.codex_responses", "model_id": "gpt-a"}),
+            serde_json::json!({"binding_id": testing::SUB, "model_id": "claude-fable-5-1", "chronology_ms": 5}),
+        ]);
+        let mut state = State::default();
+        state.receive(reply("snapshot", 200, snapshot));
+        state.set_tab(Tab::Models);
+        state.models.focus = Panel::Offers;
+        state
+            .models
+            .marked
+            .insert(("codex_sub.codex_responses".to_owned(), "gpt-a".to_owned()));
+        press(&mut state, KeyCode::Char('P'));
+        press(&mut state, KeyCode::Char('4'));
+        let save = press(&mut state, KeyCode::Enter).expect("save");
+        assert_eq!(
+            ops(&save)[0]["presentation"]["metadata"]["behaves_as"],
+            "claude-fable-5-1"
+        );
+        assert_eq!(ops(&save)[0]["presentation"]["shadow_native"], true);
+    }
+
+    #[test]
+    fn save_refusal_only_lists_blocking_diagnostics() {
+        let response = Response {
+            status: 422,
+            body: serde_json::json!({
+                "error": "invalid_policy",
+                "diagnostics": [
+                    {"code": "binding-unconfigured", "severity": "info", "path": "/routes/0/chain/first/binding_id"},
+                    {"code": "native-presentation-shadow-consent-required", "severity": "error", "path": "/presentations/0/shadow_native"},
+                ]
+            }),
+        };
+        let mut command = Command::snapshot("routing-snapshot");
+        command.name = "save";
+        let message = super::control_error(&command, &response);
+        assert!(message.contains("native-presentation-shadow-consent-required"));
+        assert!(!message.contains("binding-unconfigured"));
     }
 
     #[test]
@@ -3039,7 +3093,7 @@ mod tests {
             save,
             422,
             serde_json::json!({"error": "invalid_policy", "diagnostics": [
-                {"code": "unknown_binding", "path": "/routes/0/chain/first"}
+                {"code": "unknown_binding", "severity": "error", "path": "/routes/0/chain/first"}
             ]}),
         );
         assert!(state.capturing());

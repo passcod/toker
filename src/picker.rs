@@ -36,6 +36,9 @@ use crate::store::{
 /// are replaced on every sync, every other row is the user's.
 pub const ROW_PREFIX: &str = "openrouter/";
 
+/// Claude model families used by picker rules and the routing TUI.
+pub const CLAUDE_BEHAVIOR_FAMILIES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
+
 /// One picker rule (`[[providers.openrouter.picker]]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -141,7 +144,7 @@ pub fn default_rules(with_anthropic: bool) -> Vec<PickerRule> {
         PickerRule::new(&["openrouter/auto"], &[], "sonnet"),
     ];
     if with_anthropic {
-        for family in ["opus", "sonnet", "haiku", "fable"] {
+        for family in CLAUDE_BEHAVIOR_FAMILIES {
             rules.push(PickerRule::new(
                 &[&format!("anthropic/claude-{family}-*")],
                 &[],

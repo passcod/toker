@@ -332,6 +332,7 @@ It MUST be able to request a catalogue refresh and show the result for each enab
 It MUST let the operator select several exact catalogue offers across bindings and publish them to Claude in one routing edit.
 The operator MUST choose one Claude behavior tier for the selection before saving.
 The generated presentations MUST use distinct slugs and identifiers, preserve existing presentations, and be published through the normal post-activation picker sync.
+Where a generated slug is the selected offer's own native name, its presentation MUST consent to shadowing that name.
 
 ## The configuration pages
 
