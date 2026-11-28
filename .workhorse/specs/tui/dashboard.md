@@ -111,7 +111,8 @@ A session detail MUST show the served one as absent where the response named no 
 > Showing all three is only useful because they can disagree, which is exactly what a fallback or an alias produces.
 
 A session MUST be marked where its newest decision was a gate stopping it, and that mark MUST be cleared by a later measurement or release.
-An error, a sleep-lock change and a withheld notice are not decisions, and MUST neither set nor clear it.
+A quota gate mark MUST also be cleared when a later request of that session is routed to a backend without the subscription quota gate, including while that request is in flight or if it fails.
+An error on the gated backend, a sleep-lock change and a withheld notice are not decisions, and MUST neither set nor clear it.
 
 A session MUST be marked where the newest of its requests to reach a final outcome failed, and that mark MUST be cleared by a later request whose outcome is not a failure.
 A request still in flight MUST neither set nor clear it.
@@ -335,7 +336,7 @@ It MUST distinguish offers already presented to Claude and identify bindings tha
 It MUST refuse to mark an offer on such a binding and name a compatible binding of the same provider where one exists.
 The operator MUST choose one Claude behavior tier for the selection before saving.
 The generated presentations MUST use distinct slugs and identifiers, preserve existing presentations, and be published through the normal post-activation picker sync.
-Their labels and descriptions MUST use the catalogue's display name and description where available.
+Their labels MUST use the catalogue's display name where available, and their picker descriptions MUST summarise the catalogue's provider, context and price facts.
 Where a generated slug is the selected offer's own native name, its presentation MUST consent to shadowing that name.
 
 ## The configuration pages

@@ -804,7 +804,7 @@ fn price_of(value: &Value) -> Option<f64> {
 }
 
 /// [`price_of`] over `pricing.<key>`.
-fn price_at(pricing: &Value, key: &str) -> Option<f64> {
+pub(crate) fn price_at(pricing: &Value, key: &str) -> Option<f64> {
     pricing.get(key).and_then(price_of)
 }
 

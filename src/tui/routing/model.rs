@@ -1521,10 +1521,6 @@ impl State {
                     .and_then(|offer| offer["name"].as_str())
                     .filter(|name| !name.trim().is_empty())
                     .unwrap_or(model),
-                "description": array(snapshot, "offers").iter()
-                    .find(|offer| text(offer, "binding_id") == binding && text(offer, "model_id") == model)
-                    .and_then(|offer| offer["description"].as_str())
-                    .filter(|description| !description.trim().is_empty()),
                 "enabled": true,
                 // The picker row uses the provider's native slug; the
                 // policy must consent to shadowing that same offer.
@@ -2596,10 +2592,7 @@ mod tests {
         assert_eq!(operations[0]["kind"], "add_presentation");
         assert_eq!(operations[0]["presentation"]["slug"], "codex_sub/gpt-a");
         assert_eq!(operations[0]["presentation"]["label"], "Display gpt-a");
-        assert_eq!(
-            operations[0]["presentation"]["description"],
-            "Description gpt-a"
-        );
+        assert!(operations[0]["presentation"].get("description").is_none());
         assert_eq!(operations[1]["presentation"]["slug"], "codex_sub/gpt-b");
         assert_eq!(operations[0]["presentation"]["shadow_native"], true);
         assert_eq!(

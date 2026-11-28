@@ -242,6 +242,13 @@ fn rows_for_profile(
             let listing_description = catalogue
                 .and_then(|offer| offer.raw["description"].as_str())
                 .filter(|description| !description.trim().is_empty());
+            // Earlier generated presentations copied the listing's branding
+            // into this field. Treat that exact copy as generated text so a
+            // sync can restore useful catalogue facts without discarding a
+            // description the operator actually wrote.
+            let authored_description = presentation
+                .description()
+                .filter(|description| Some(*description) != listing_description);
             Some(Row {
                 model: presentation.slug().to_owned(),
                 label: presentation
@@ -249,11 +256,10 @@ fn rows_for_profile(
                     .or(listing_name)
                     .unwrap_or_else(|| presentation.slug())
                     .to_owned(),
-                description: presentation
-                    .description()
-                    .or(listing_description)
-                    .unwrap_or_default()
-                    .to_owned(),
+                description: authored_description
+                    .map(str::to_owned)
+                    .or_else(|| catalogue.map(offer_description))
+                    .unwrap_or_default(),
                 behaves_as: behaves_as.to_owned(),
             })
         })
@@ -264,6 +270,51 @@ fn rows_for_profile(
             Ok(row)
         })
         .collect()
+}
+
+fn offer_description(offer: &offers::BackendOffer) -> String {
+    let provider = match offer.provider.as_str() {
+        "openrouter" => "OpenRouter",
+        "codex_sub" => "Codex subscription",
+        "anthropic_sub" => "Claude subscription",
+        "anthropic_api" => "Anthropic API",
+        "openai_api" => "OpenAI API",
+        other => other,
+    };
+    let mut parts = vec![provider.to_owned()];
+    if let Some(context) = offer.context_window.filter(|context| *context > 0) {
+        parts.push(format!("{} ctx", tokens(context)));
+    }
+    let pricing = &offer.raw["pricing"];
+    let input = fetched::price_at(pricing, "prompt");
+    let output = fetched::price_at(pricing, "completion");
+    match (input, output) {
+        (Some(input), Some(output)) if input < 0.0 || output < 0.0 => {
+            parts.push("variable price".to_owned());
+        }
+        (Some(0.0), Some(0.0)) => parts.push("free".to_owned()),
+        (Some(input), Some(output)) => parts.push(format!(
+            "${}/${} per Mtok",
+            per_million(input),
+            per_million(output)
+        )),
+        _ => {}
+    }
+    parts.join(" · ")
+}
+
+fn tokens(count: u64) -> String {
+    if count >= 1_000_000 {
+        // Two places, trimmed: one would round 1,050,000 up to "1.1M".
+        let millions = format!("{:.2}", count as f64 / 1_000_000.0);
+        format!("{}M", millions.trim_end_matches('0').trim_end_matches('.'))
+    } else {
+        format!("{}k", (count as f64 / 1000.0).round() as u64)
+    }
+}
+
+fn per_million(per_token: f64) -> String {
+    format!("{:.2}", per_token * 1_000_000.0)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -575,10 +626,14 @@ mod tests {
             provider: "openrouter".to_owned(),
             backend_model_id: "example/model".to_owned(),
             binding: binding.clone(),
-            context_window: None,
+            context_window: Some(262_000),
             chronology: None,
             fetched_at_ms: 1,
-            raw: json!({"name": "Example Model", "description": "A useful example"}),
+            raw: json!({
+                "name": "Example Model",
+                "description": "A useful example",
+                "pricing": {"prompt": "0.0000006", "completion": "0.0000025"}
+            }),
         }]);
         let document: crate::policy::PolicyDocument = serde_json::from_value(json!({
             "format_version": crate::policy::CURRENT_FORMAT_VERSION,
@@ -598,7 +653,83 @@ mod tests {
             .unwrap();
         let rows = policy_rows(&compiled, &inventory).unwrap();
         assert_eq!(rows[0].label, "Example Model");
-        assert_eq!(rows[0].description, "A useful example");
+        assert_eq!(
+            rows[0].description,
+            "OpenRouter · 262k ctx · $0.60/$2.50 per Mtok"
+        );
+    }
+
+    #[test]
+    fn catalogue_branding_in_existing_presentations_is_replaced_but_authored_text_is_kept() {
+        let binding = crate::routing::OPENROUTER_MESSAGES;
+        let inventory = offers::OfferInventory::from_offers([offers::BackendOffer {
+            binding_id: binding.id().clone(),
+            provider: "openrouter".to_owned(),
+            backend_model_id: "example/model".to_owned(),
+            binding: binding.clone(),
+            context_window: Some(1_050_000),
+            chronology: None,
+            fetched_at_ms: 1,
+            raw: json!({"name": "Example Model", "description": "Branding", "pricing": {
+                "prompt": "0", "completion": "0"
+            }}),
+        }]);
+        let make_rows = |description: &str| {
+            let document: crate::policy::PolicyDocument = serde_json::from_value(json!({
+                "format_version": crate::policy::CURRENT_FORMAT_VERSION,
+                "presentations": [{
+                    "id": "example",
+                    "scope": {"kind": "protocol", "protocol": "anthropic_messages"},
+                    "slug": "openrouter/example/model",
+                    "description": description,
+                    "shadow_native": true,
+                    "source": {"kind": "exact_offer", "binding_id": binding.id(), "model_id": "example/model"},
+                    "metadata": {"adapter": "claude", "behaves_as": "claude-sonnet-5"},
+                }],
+            }))
+            .unwrap();
+            let registry = RouteRegistry::configured_bindings([binding.id().clone()]);
+            let compiled =
+                crate::policy::compile(document.validate().unwrap(), &registry, &inventory)
+                    .into_policy()
+                    .unwrap();
+            policy_rows(&compiled, &inventory).unwrap()
+        };
+        assert_eq!(
+            make_rows("Branding")[0].description,
+            "OpenRouter · 1.05M ctx · free"
+        );
+        assert_eq!(
+            make_rows("Useful custom text")[0].description,
+            "Useful custom text"
+        );
+    }
+
+    #[test]
+    fn picker_summary_uses_only_catalogue_facts_that_are_known() {
+        let binding = crate::routing::OPENROUTER_MESSAGES;
+        let offer = |provider: &str, context_window, pricing| offers::BackendOffer {
+            binding_id: binding.id().clone(),
+            provider: provider.to_owned(),
+            backend_model_id: "example/model".to_owned(),
+            binding: binding.clone(),
+            context_window,
+            chronology: None,
+            fetched_at_ms: 1,
+            raw: json!({"pricing": pricing}),
+        };
+        assert_eq!(
+            offer_description(&offer(
+                "openrouter",
+                None,
+                json!({"prompt": "-1", "completion": "0"})
+            )),
+            "OpenRouter · variable price"
+        );
+        assert_eq!(
+            offer_description(&offer("codex_sub", Some(272_000), json!({}))),
+            "Codex subscription · 272k ctx"
+        );
     }
 
     #[test]

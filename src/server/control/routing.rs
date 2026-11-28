@@ -977,7 +977,6 @@ fn offer_body(offer: &crate::catalog::offers::BackendOffer) -> Value {
         "provider": offer.provider,
         "model_id": offer.backend_model_id,
         "name": offer.raw.get("display_name").or_else(|| offer.raw.get("name")).and_then(Value::as_str),
-        "description": offer.raw.get("description").and_then(Value::as_str),
         "context_window": offer.context_window,
         "fetched_at_ms": offer.fetched_at_ms,
         "chronology_ms": offer.chronology.map(|chronology| chronology.unix_ms()),
@@ -998,13 +997,11 @@ fn offer_snapshot_projects_display_text_without_opaque_provider_fields() {
         fetched_at_ms: 1,
         raw: json!({
             "name": "Example Model",
-            "description": "An example model",
             "opaque_provider_field": "not for the control snapshot",
         }),
     };
     let body = offer_body(&offer);
     assert_eq!(body["name"], "Example Model");
-    assert_eq!(body["description"], "An example model");
     assert!(body.get("opaque_provider_field").is_none());
 }
 
