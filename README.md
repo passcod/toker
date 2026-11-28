@@ -65,6 +65,8 @@ After that it never replaces the active routing.
 Claude Code's `/model` picker follows the active routing.
 Setup installs a daily timer that keeps the rows current, and the routing page syncs them after each save.
 Run `toker picker sync --dry-run` to see what it would offer.
+Run `toker catalog refresh` to fetch enabled providers' model listings immediately, including fresh caches, and see which sources refreshed, failed or had no stored catalogue credential.
+The routing page's models tab offers the same fetch with `R`.
 Rows for OpenRouter models route that session through OpenRouter on your OpenRouter key; everything else stays on your subscription.
 Only models that take tools are offered, but OpenRouter only guarantees Claude Code's tool use on Anthropic's models, so others may stumble on its more advanced requests.
 

@@ -71,7 +71,7 @@ fn activated(reply: &Reply) -> bool {
 pub(super) fn owns_key(code: crossterm::event::KeyCode) -> bool {
     matches!(
         code,
-        crossterm::event::KeyCode::Char('e' | 'n' | 'y' | 'd' | 'm' | 'a' | 'p' | 't' | 'c')
+        crossterm::event::KeyCode::Char('e' | 'n' | 'y' | 'd' | 'm' | 'a' | 'p' | 't' | 'c' | 'R')
             | crossterm::event::KeyCode::Enter
             | crossterm::event::KeyCode::PageUp
             | crossterm::event::KeyCode::PageDown

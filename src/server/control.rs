@@ -32,7 +32,7 @@ pub(crate) mod derived;
 mod revision_diff;
 pub(super) mod routing;
 
-use super::Server;
+use super::{CatalogRefreshResult, Server};
 use crate::middleware::cold::ttl_of;
 use crate::store::{Lane, SessionSummary};
 
@@ -140,6 +140,51 @@ pub(crate) async fn status(State(server): State<Server>, request: Request) -> Re
         "version": env!("CARGO_PKG_VERSION"),
     });
     Json(body).into_response()
+}
+
+/// Force the running service to fetch its enabled model catalogues (spec:
+/// DCTRL#the-operations). Per-source failures are returned beside successes.
+pub(crate) async fn catalog_refresh(State(server): State<Server>, request: Request) -> Response {
+    if !control_token_ok(request.headers(), "catalog-refresh")
+        || request.method() != Method::POST
+        || !json_content_type(request.headers())
+    {
+        return forbidden();
+    }
+    let Ok(bytes) = axum::body::to_bytes(request.into_body(), MAX_CONTROL_BODY).await else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid_body" })),
+        )
+            .into_response();
+    };
+    if serde_json::from_slice::<Value>(&bytes).ok() != Some(json!({})) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "expected_empty_object" })),
+        )
+            .into_response();
+    }
+    if let Some(error) = store_replaced(&server) {
+        return (StatusCode::CONFLICT, Json(json!({ "error": error }))).into_response();
+    }
+    let sources: Vec<Value> = server
+        .refresh_catalogs_forced()
+        .await
+        .into_iter()
+        .map(|(provider, result)| match result {
+            CatalogRefreshResult::Refreshed(models) => {
+                json!({ "provider": provider, "models": models, "status": "refreshed" })
+            }
+            CatalogRefreshResult::Skipped => {
+                json!({ "provider": provider, "status": "skipped", "reason": "no stored catalogue credential" })
+            }
+            CatalogRefreshResult::Failed(error) => {
+                json!({ "provider": provider, "error": error, "status": "failed" })
+            }
+        })
+        .collect();
+    Json(json!({ "sources": sources })).into_response()
 }
 
 /// `GET /_toker/session?session=<id>` — one session's attribution

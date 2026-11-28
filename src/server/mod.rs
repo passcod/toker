@@ -463,6 +463,9 @@ pub struct Server {
     /// every test that only drives the router, the borrowed anthropic
     /// fetch never runs and nothing touches the real cache.
     pub(crate) catalog_dir: Arc<std::sync::OnceLock<std::path::PathBuf>>,
+    /// Serialises scheduled and operator-requested fetch cycles so an older
+    /// result cannot replace a newer catalogue snapshot.
+    catalog_refresh_lock: Arc<tokio::sync::Mutex<()>>,
     /// When the last borrowed anthropic catalogue fetch started (unix
     /// ms, 0 for never): the single-flight claim and the retry backoff
     /// of [`Server::borrow_catalog_credential`].
@@ -534,6 +537,12 @@ pub struct Server {
     /// WSAFE#a-rejection-mark), mirrored from the store so the resolver and
     /// the renderer read them without I/O.
     safeguards_marks: Arc<std::sync::RwLock<std::collections::BTreeSet<crate::policy::BindingId>>>,
+}
+
+pub(crate) enum CatalogRefreshResult {
+    Refreshed(usize),
+    Skipped,
+    Failed(String),
 }
 
 impl Server {
@@ -657,6 +666,7 @@ impl Server {
             binding_learning,
             catalogs: Arc::new(std::sync::RwLock::new(initial_catalogs)),
             catalog_dir,
+            catalog_refresh_lock: Arc::default(),
             catalog_borrowed_at: Arc::default(),
             in_flight: Arc::new(AtomicUsize::new(0)),
             awake,
@@ -1944,6 +1954,7 @@ impl Server {
             .route("/_toker/status", get(control::status))
             .route("/_toker/session", get(control::session))
             .route("/_toker/shutdown", post(control::shutdown))
+            .route("/_toker/catalog/refresh", any(control::catalog_refresh))
             .route("/_toker/config/snapshot", any(control::config::snapshot))
             .route("/_toker/config/provider", any(control::config::provider))
             .route("/_toker/config/settings", any(control::config::settings))
@@ -2398,6 +2409,7 @@ impl Server {
     /// its previous entry (an empty swap would throw away good data
     /// over bookkeeping). Failures log at debug and retry next cycle.
     async fn refresh_catalogs(&self) {
+        let _guard = self.catalog_refresh_lock.lock().await;
         let Some(dir) = self.catalog_dir.get() else {
             return;
         };
@@ -2438,6 +2450,48 @@ impl Server {
             }
         }
         self.replace_catalogs(next);
+    }
+
+    /// Force a fetch for every enabled source, preserving the last usable
+    /// entry when one fails and returning each outcome to the operator.
+    pub(crate) async fn refresh_catalogs_forced(&self) -> Vec<(String, CatalogRefreshResult)> {
+        let _guard = self.catalog_refresh_lock.lock().await;
+        let Some(dir) = self.catalog_dir.get() else {
+            return vec![(
+                "catalogue".to_owned(),
+                CatalogRefreshResult::Failed("cache directory unavailable".to_owned()),
+            )];
+        };
+        let mut next = self
+            .catalogs
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let mut outcomes = Vec::new();
+        for source in self.catalog_sources() {
+            if !source.fetch {
+                outcomes.push((source.provider.to_owned(), CatalogRefreshResult::Skipped));
+                continue;
+            }
+            match fetched::refresh_forced(&source, dir, &self.http, record::now_ms()).await {
+                Ok(catalog) => {
+                    let count = catalog.models.len();
+                    next.set(source.provider, catalog);
+                    outcomes.push((
+                        source.provider.to_owned(),
+                        CatalogRefreshResult::Refreshed(count),
+                    ));
+                }
+                Err(error) => {
+                    outcomes.push((
+                        source.provider.to_owned(),
+                        CatalogRefreshResult::Failed(error.to_string()),
+                    ));
+                }
+            }
+        }
+        self.replace_catalogs(next);
+        outcomes
     }
 
     /// The models-catalogue refresh: all three sources at startup, then

@@ -19,7 +19,7 @@ use std::sync::Arc;
 use crate::config::Config;
 use crate::server::Server;
 use crate::store::{CostKind, Store};
-use anyhow::bail;
+use anyhow::{Context, bail};
 
 /// `serve`: config → store → server, with tracing on.
 pub async fn serve() -> anyhow::Result<()> {
@@ -235,6 +235,53 @@ pub fn picker_sync(dry_run: bool) -> anyhow::Result<()> {
         );
     }
     Ok(())
+}
+
+/// Ask the running service to fetch its enabled model listings now.
+pub fn catalog_refresh() -> anyhow::Result<()> {
+    let port = Config::load()?.port;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async move {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(60))
+            .build()?;
+        let response = client
+            .post(format!("http://127.0.0.1:{port}/_toker/catalog/refresh"))
+            .header("x-toker-control", "catalog-refresh")
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .context("contacting the running Toker service")?
+            .error_for_status()?;
+        let body: serde_json::Value = response.json().await?;
+        let sources = body["sources"]
+            .as_array()
+            .context("catalog refresh reply has no sources")?;
+        let mut failed = false;
+        for source in sources {
+            let provider = source["provider"].as_str().unwrap_or("unknown");
+            if source["status"] == "refreshed" {
+                println!(
+                    "{provider}: {} models refreshed",
+                    source["models"].as_u64().unwrap_or(0)
+                );
+            } else if source["status"] == "skipped" {
+                println!("{provider}: skipped (no stored catalogue credential)");
+            } else {
+                failed = true;
+                println!(
+                    "{provider}: {}",
+                    source["error"].as_str().unwrap_or("refresh failed")
+                );
+            }
+        }
+        if failed {
+            anyhow::bail!("one or more model catalogues could not be refreshed");
+        }
+        Ok(())
+    })
 }
 
 /// `tui`: the ratatui dashboard over the ledger. `--db` overrides which

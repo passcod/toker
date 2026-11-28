@@ -592,6 +592,28 @@ pub async fn refresh(
     Ok(stale_or_empty(cached, parse, now_ms))
 }
 
+/// Fetch a source now, even when its cache is fresh. An explicit request
+/// reports failures instead of hiding them behind a stale entry.
+pub async fn refresh_forced(
+    source: &CatalogSource,
+    dir: &Path,
+    http: &reqwest::Client,
+    now_ms: i64,
+) -> anyhow::Result<FetchedCatalog> {
+    if !source.fetch {
+        anyhow::bail!("no credential is available for the models listing");
+    }
+    let parse = parse_for(source.provider)
+        .with_context(|| format!("no listing parser for provider {:?}", source.provider))?;
+    let response = fetch_once(source, http).await?;
+    let catalog = parse(&response, now_ms)?;
+    if catalog.models.is_empty() {
+        anyhow::bail!("models listing was empty");
+    }
+    persist(dir, source.provider, now_ms, &response)?;
+    Ok(catalog)
+}
+
 /// The stale cache — however old — beats an empty answer; with nothing
 /// cached that parses, an empty catalogue.
 fn stale_or_empty(cached: Option<(i64, Value)>, parse: Parse, now_ms: i64) -> FetchedCatalog {
@@ -794,7 +816,7 @@ mod tests {
     use super::{
         CACHE_TTL_MS, CatalogSource, FetchedCatalog, FetchedCatalogs, FetchedModel, SOURCES,
         cache_path, load_cache, parse_anthropic, parse_codex, parse_for, parse_openai,
-        parse_openrouter, refresh,
+        parse_openrouter, refresh, refresh_forced,
     };
     use crate::setup::test_dir;
     use serde_json::{Value, json};
@@ -1535,6 +1557,34 @@ mod tests {
             "the cached catalogue answers, at its own fetched_at"
         );
         assert_eq!(catalog.fetched_at_ms, NOW - 1_000);
+    }
+
+    #[tokio::test]
+    async fn a_forced_refresh_replaces_a_fresh_cache_and_reports_a_failure() {
+        let dir = test_dir("forced");
+        super::persist(&dir, "openrouter", NOW - 1_000, &openrouter_listing())
+            .expect("seed the cache");
+        let replacement = json!({"data": [{"id": "new/model", "context_length": 42}]});
+        let (seen, url) = spawn_models_mock(StatusCode::OK, replacement).await;
+        let source = openrouter_source(url);
+        let catalog = refresh_forced(&source, &dir, &reqwest::Client::new(), NOW)
+            .await
+            .expect("fetch now");
+        assert_eq!(seen_of(&seen).len(), 1);
+        assert_eq!(catalog.models[0].id, "new/model");
+        assert_eq!(load_cache(&dir, "openrouter").unwrap().0, NOW);
+
+        let (seen, url) = spawn_models_mock(StatusCode::BAD_GATEWAY, json!({})).await;
+        let failure = refresh_forced(
+            &openrouter_source(url),
+            &dir,
+            &reqwest::Client::new(),
+            NOW + 1,
+        )
+        .await;
+        assert!(failure.is_err());
+        assert_eq!(seen_of(&seen).len(), 1);
+        assert_eq!(load_cache(&dir, "openrouter").unwrap().0, NOW);
     }
 
     #[tokio::test]

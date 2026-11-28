@@ -86,6 +86,11 @@ enum Command {
         #[command(subcommand)]
         command: PickerCommand,
     },
+    /// Inspect or refresh the providers' model listings.
+    Catalog {
+        #[command(subcommand)]
+        command: CatalogCommand,
+    },
     /// Ingest the predecessor proxy's usage.jsonl into the ledger (plan:
     /// Storage).
     Import {
@@ -196,6 +201,12 @@ enum PickerCommand {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum CatalogCommand {
+    /// Fetch every enabled provider's models now, even if its cache is fresh.
+    Refresh,
+}
+
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     // Setup is the only command that may run while a configuration file
@@ -233,6 +244,9 @@ fn main() -> anyhow::Result<()> {
         Command::Status => cmds::status(),
         Command::Picker { command } => match command {
             PickerCommand::Sync { dry_run } => cmds::picker_sync(dry_run),
+        },
+        Command::Catalog { command } => match command {
+            CatalogCommand::Refresh => cmds::catalog_refresh(),
         },
         Command::Import {
             from,

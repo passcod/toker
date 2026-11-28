@@ -881,6 +881,36 @@ impl State {
             }
             return;
         }
+        if command.name == "catalog-refresh" {
+            if response.status / 100 != 2 {
+                self.error = Some(control_error(&command, &response));
+            } else {
+                let sources = array(&response.body, "sources");
+                let outcomes: Vec<String> = sources
+                    .iter()
+                    .filter_map(|source| match text(source, "status") {
+                        "refreshed" => Some(format!(
+                            "{}: {} models",
+                            text(source, "provider"),
+                            source["models"].as_u64().unwrap_or(0)
+                        )),
+                        "skipped" => Some(format!("{}: skipped", text(source, "provider"))),
+                        _ => None,
+                    })
+                    .collect();
+                let failed: Vec<String> = sources
+                    .iter()
+                    .filter(|source| source["status"] == "failed")
+                    .map(|source| {
+                        format!("{}: {}", text(source, "provider"), text(source, "error"))
+                    })
+                    .collect();
+                self.notice = Some(outcomes.join(" · "));
+                self.error = (!failed.is_empty()).then(|| failed.join("; "));
+                self.refresh_wanted = true;
+            }
+            return;
+        }
         if command.name == "save"
             && response.status == 409
             && response.body.get("error").and_then(Value::as_str) == Some("stale_revision")
@@ -1162,6 +1192,17 @@ impl State {
         self.notice = None;
         let armed = self.armed.take();
         match key.code {
+            KeyCode::Char('R') if self.tab == Tab::Models => {
+                self.in_flight = true;
+                Some(Command {
+                    name: "catalog-refresh",
+                    method: Method::POST,
+                    path: "/catalog/refresh",
+                    control: "catalog-refresh",
+                    body: Some(serde_json::json!({})),
+                    query: None,
+                })
+            }
             KeyCode::Char('e') => {
                 self.open_edit();
                 None
@@ -2168,6 +2209,32 @@ mod tests {
         state.receive(reply("snapshot", 200, testing::snapshot(world)));
         state.receive(reply("revisions", 200, testing::revisions(world)));
         state
+    }
+
+    #[test]
+    fn models_refresh_reports_each_source_and_reloads_the_offers() {
+        let mut state = loaded(World::AT_REST);
+        state.set_tab(Tab::Models);
+        let command = state
+            .key(KeyEvent::new(KeyCode::Char('R'), KeyModifiers::NONE))
+            .expect("refresh command");
+        assert_eq!(command.path, "/catalog/refresh");
+        assert_eq!(command.control, "catalog-refresh");
+        assert!(state.in_flight());
+        state.receive(Reply::Command(
+            command,
+            Ok(Response {
+                status: 200,
+                body: serde_json::json!({"sources": [
+                    {"provider": "codex_sub", "status": "refreshed", "models": 4},
+                    {"provider": "anthropic", "status": "skipped"},
+                    {"provider": "openrouter", "status": "failed", "error": "HTTP 502"}
+                ]}),
+            }),
+        ));
+        assert!(!state.in_flight());
+        assert!(state.take_refresh_wanted());
+        assert!(state.error().unwrap().contains("openrouter: HTTP 502"));
     }
 
     fn on(tab: Tab) -> State {

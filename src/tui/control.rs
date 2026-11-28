@@ -21,6 +21,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 /// reads: a timeout on a write that then lands would report a failure for a
 /// change the daemon made, and skip the settings sync that follows it.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
+const CATALOG_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A named control operation, kept with its reply so state can distinguish an
 /// old snapshot from a save or confirmation action.
@@ -185,7 +186,9 @@ async fn request(
     let mut request = client
         .request(command.method.clone(), url)
         .header("x-toker-control", command.control)
-        .timeout(if command.method == Method::GET {
+        .timeout(if command.name == "catalog-refresh" {
+            CATALOG_TIMEOUT
+        } else if command.method == Method::GET {
             REQUEST_TIMEOUT
         } else {
             WRITE_TIMEOUT

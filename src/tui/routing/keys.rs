@@ -38,6 +38,8 @@ pub(super) const IN_A_TRACE: [(&str, &str); 2] = [
     ("t", "trace another"),
 ];
 
+pub(super) const IN_MODELS: [(&str, &str); 1] = [("R", "fetch model catalogues now")];
+
 pub(super) const IN_AN_EDIT: [(&str, &str); 9] = [
     ("↑/↓", "move between fields"),
     ("←/→", "change the value"),
@@ -116,6 +118,10 @@ pub(super) fn render(frame: &mut Frame, area: Rect) {
         Section {
             heading: Some("IN A TRACE"),
             rows: &IN_A_TRACE,
+        },
+        Section {
+            heading: Some("ON MODELS"),
+            rows: &IN_MODELS,
         },
         Section {
             heading: Some("IN AN EDIT"),
