@@ -531,25 +531,38 @@ pub(crate) fn aggregate_in_flight(
         .filter_map(|request| Some((request.attempt_group_id.as_ref()?, *request)))
         .collect();
 
-    // Per session, whether its newest decision row was a gate notice.
-    // Only measurements, releases and notices decide: an error, a
-    // sleep-lock transition or a withheld cold notice says nothing
-    // about whether the frontend is waiting on a notice. Rows come in
-    // ts order, so the last write wins.
-    let mut stopped: HashMap<String, bool> = HashMap::new();
+    // A quota notice stops applying as soon as this session is routed to
+    // another backend. Keep its timestamp so an older request in flight
+    // cannot erase a newer notice. Cold notices remain separate: another
+    // backend does not establish that their cold-cache decision changed.
+    #[derive(Clone, Copy)]
+    enum StopState {
+        Clear,
+        Quota,
+        Cold,
+    }
+    let mut stopped: HashMap<String, (i64, StopState)> = HashMap::new();
 
     for row in sorted {
-        let decides = match row.kind {
-            None | Some(RowKind::Released) => Some(false),
-            Some(RowKind::Blocked | RowKind::Cold | RowKind::ColdRecap) => Some(true),
+        let named = display_key(row.lineage.as_ref(), row.session_id.as_deref());
+        let key = named.clone().unwrap_or_else(|| NO_SESSION.to_owned());
+        let decision = match row.kind {
+            None | Some(RowKind::Released) => Some(StopState::Clear),
+            Some(RowKind::Blocked) => Some(StopState::Quota),
+            Some(RowKind::Cold | RowKind::ColdRecap) => Some(StopState::Cold),
+            Some(_)
+                if row
+                    .provider
+                    .as_deref()
+                    .is_some_and(|provider| provider != crate::release::GATED_BACKEND)
+                    && matches!(stopped.get(&key), Some((_, StopState::Quota))) =>
+            {
+                Some(StopState::Clear)
+            }
             Some(_) => None,
         };
-        let named = display_key(row.lineage.as_ref(), row.session_id.as_deref());
-        if let Some(is_stop) = decides {
-            stopped.insert(
-                named.clone().unwrap_or_else(|| NO_SESSION.to_owned()),
-                is_stop,
-            );
+        if let Some(decision) = decision {
+            stopped.insert(key, (row.ts_ms, decision));
         }
         // Error/drift metrics see every row kind — proxy-written rows are
         // their only source — and error rows mark their minute's bucket.
@@ -758,6 +771,14 @@ pub(crate) fn aggregate_in_flight(
     for request in &in_flight {
         let key = display_key(request.lineage.as_ref(), request.session_id.as_deref())
             .unwrap_or_else(|| NO_SESSION.to_owned());
+        if request
+            .provider
+            .as_deref()
+            .is_some_and(|provider| provider != crate::release::GATED_BACKEND)
+            && matches!(stopped.get(&key), Some((at, StopState::Quota)) if request.started_ms > *at)
+        {
+            stopped.insert(key.clone(), (request.started_ms, StopState::Clear));
+        }
         let slot = session_slot(&mut sessions, &mut index, &mut lanes, key, released, labels);
         let session = &mut sessions[slot];
         session.latest_ts_ms = session.latest_ts_ms.max(request.started_ms);
@@ -824,7 +845,9 @@ pub(crate) fn aggregate_in_flight(
     // capability resolves to the phase that applied, never to today's
     // against historical rows.
     for (slot, (session, lanes)) in sessions.iter_mut().zip(lanes).enumerate() {
-        session.stopped = stopped.get(&session.session).copied().unwrap_or(false);
+        session.stopped = stopped
+            .get(&session.session)
+            .is_some_and(|(_, state)| !matches!(state, StopState::Clear));
         session.failed = outcomes
             .get(&session.session)
             .is_some_and(|(_, failed)| *failed);
@@ -3268,6 +3291,35 @@ mod tests {
         assert!(row.model_unserved, "routed to, never served");
         assert_eq!(row.provider.as_deref(), Some("anthropic_sub"));
         assert_eq!(row.latest_ts_ms, mins_ago(2));
+    }
+
+    #[test]
+    fn a_later_non_gated_route_clears_a_quota_stop_even_before_a_measurement() {
+        let mut gate = named(
+            display_kind_row(mins_ago(2), RowKind::Blocked),
+            "ses-switch",
+        );
+        gate.provider = Some("anthropic_sub".to_owned());
+
+        let mut earlier = live("ses-switch", 180, InFlightStage::Waiting);
+        earlier.provider = Some("codex_sub".to_owned());
+        assert!(session(&agg_live(&[gate.clone()], &[earlier]), "ses-switch").stopped);
+
+        let mut switched = live("ses-switch", 60, InFlightStage::Waiting);
+        switched.provider = Some("codex_sub".to_owned());
+        assert!(!session(&agg_live(&[gate.clone()], &[switched]), "ses-switch").stopped);
+
+        let mut failed = named(display_kind_row(mins_ago(1), RowKind::Error), "ses-switch");
+        failed.provider = Some("codex_sub".to_owned());
+        assert!(!session(&agg(&[gate, failed], 2), "ses-switch").stopped);
+    }
+
+    #[test]
+    fn a_non_gated_route_does_not_clear_a_cold_gate_notice() {
+        let cold = named(display_kind_row(mins_ago(2), RowKind::Cold), "ses-cold");
+        let mut switched = live("ses-cold", 60, InFlightStage::Waiting);
+        switched.provider = Some("codex_sub".to_owned());
+        assert!(session(&agg_live(&[cold], &[switched]), "ses-cold").stopped);
     }
 
     #[test]
