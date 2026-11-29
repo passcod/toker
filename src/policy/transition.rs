@@ -126,6 +126,9 @@ pub enum TransitionCause {
     Fallback {
         cache: CacheTransitionPolicy,
     },
+    ActivationFallback {
+        cache: CacheTransitionPolicy,
+    },
     ExplicitUserChange {
         cache: CacheTransitionPolicy,
     },
@@ -244,10 +247,8 @@ pub fn decide_transition(
         TransitionCause::Activation {
             scope: ActivationScope::NewAndColdLanes,
             ..
-        } if *temperature != CacheTemperature::Cold => {
-            return TransitionDecision::Keep {
-                pin: Some(current.clone()),
-            };
+        } if cache_changes && *temperature != CacheTemperature::Cold => {
+            return TransitionDecision::Denied(TransitionDenied::WarmCacheLoss);
         }
         TransitionCause::Activation {
             scope: ActivationScope::NewAndColdLanes,
@@ -277,7 +278,8 @@ pub fn decide_transition(
                 return TransitionDecision::Denied(reason);
             }
         }
-        TransitionCause::ExplicitUserChange { cache } => {
+        TransitionCause::ActivationFallback { cache }
+        | TransitionCause::ExplicitUserChange { cache } => {
             if let Err(reason) = cache_allows(cache, cache_changes, *temperature) {
                 return TransitionDecision::Denied(reason);
             }
@@ -347,7 +349,9 @@ fn cache_allows(
 
 fn source_of(cause: TransitionCause) -> TransitionSource {
     match cause {
-        TransitionCause::Activation { .. } => TransitionSource::Activation,
+        TransitionCause::Activation { .. } | TransitionCause::ActivationFallback { .. } => {
+            TransitionSource::Activation
+        }
         TransitionCause::Upgrade { .. } => TransitionSource::Upgrade,
         TransitionCause::Fallback { .. } => TransitionSource::Fallback,
         TransitionCause::ExplicitUserChange { .. } => TransitionSource::ExplicitUserChange,
@@ -501,7 +505,7 @@ mod tests {
                     forced_cache_transition: false,
                 },
             ),
-            TransitionDecision::Keep { .. }
+            TransitionDecision::Denied(TransitionDenied::WarmCacheLoss)
         ));
         assert_eq!(
             decide_transition(

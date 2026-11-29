@@ -64,7 +64,7 @@ An activation's scope decides what becomes of lanes already pinned to an earlier
 | scope | effect |
 | --- | --- |
 | new lanes | a pinned lane keeps resolving under the revision it is pinned to |
-| new and cold lanes | a lane whose cache is provably cold moves to the new revision; the rest stay |
+| new and cold lanes | a lane moves if its cache is provably cold or the active policy resolves to the same cache identity |
 | immediate | the next request resolves under the new revision |
 
 > [!NOTE]

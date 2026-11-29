@@ -4,7 +4,8 @@ id: RPIN
 
 # Pinning a lane to a route
 
-A lane remembers the route its cache was built on, and every move of that pin goes through one decision.
+A lane remembers the destination that built its cache and the policy that chose it.
+Every move of that pin goes through one decision.
 This spec covers which revision a pinned lane resolves under, what consents a move needs, and what a fallback does to a pin.
 
 A lane, and the fields its pin records, are specified by [SLANE](../store/lanes.md).
@@ -16,10 +17,13 @@ A lane, and the fields its pin records, are specified by [SLANE](../store/lanes.
 | none, or the active one | the active revision |
 | newer than the active one | an error |
 | older, under a new-lanes activation | the pinned revision |
-| older, under a new-and-cold-lanes activation | the active revision where the lane is provably cold, else the pinned one |
+| older, under a new-and-cold-lanes activation | the active revision where the lane is provably cold or the selected destination keeps the same cache identity, else the pinned one |
 | older, under an immediate activation | the active revision, unless the move would lose a warm cache and the activation was not forced |
 
 The activation read is the active revision's, with its scope and consent as last [widened](revisions.md#widening-an-activation).
+
+Under a new-and-cold-lanes activation, a lane that is not provably cold MUST first resolve against the active revision.
+If the active revision cannot serve the request or the selected destination changes the [cache identity](../store/lanes.md#cache-identity), Toker MUST resolve under the pinned revision instead.
 
 An older revision MUST be compiled on demand against the current inventory and availability.
 
@@ -46,6 +50,7 @@ A denied request MUST NOT be sent.
 | the operator choosing another route, candidate or model | nothing; the choice carries its own consent to lose the cache it leaves |
 | anything else differing under the same revision | the route's own cache transition |
 | activation | the active revision's scope as last widened, and its force consent where a warm cache would be lost |
+| fallback after an activation was admitted for this request | the strictest cache transition among the crossed edges; the resulting pin write remains subject to the activation fence |
 
 Where no consent is recorded, the decision MUST be to keep the pin.
 

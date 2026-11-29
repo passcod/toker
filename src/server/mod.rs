@@ -1176,9 +1176,8 @@ impl Server {
             };
             let temperature =
                 cache_temperature(&lane, self.registry().binding(&pin.binding_id), None, now);
-            // Moving a lane onto another revision costs the cache of one that
-            // is warm, or not provably cold. Its name is its session's, or
-            // its key where it has none.
+            // Without the next request, a warm or unknown lane may lose
+            // its cache on a forced activation. Name it by session or key.
             if temperature != crate::policy::CacheTemperature::Cold {
                 let names = at_risk.entry(pin.policy_revision_id).or_default();
                 if names.len() < AT_RISK_LANES_NAMED {
@@ -1390,6 +1389,7 @@ impl Server {
             pinned_revision.is_some() || lane.temperature == crate::policy::CacheTemperature::Cold
         });
 
+        let earlier = pinned_revision.filter(|&revision| revision < current_revision_id);
         let use_active = match (pinned_revision, scope) {
             (None, _) => true,
             (Some(revision), _) if revision > current_revision_id => {
@@ -1402,11 +1402,21 @@ impl Server {
             }
             (Some(revision), _) if revision == current_revision_id => true,
             (Some(_), crate::policy::ActivationScope::NewLanes) => false,
-            (Some(_), crate::policy::ActivationScope::NewAndColdLanes) => {
-                temperature == crate::policy::CacheTemperature::Cold
-            }
-            (Some(_), crate::policy::ActivationScope::Immediate) => true,
+            (
+                Some(_),
+                crate::policy::ActivationScope::NewAndColdLanes
+                | crate::policy::ActivationScope::Immediate,
+            ) => true,
         };
+        let keep_on_refusal = use_active
+            && earlier.is_some()
+            && match scope {
+                crate::policy::ActivationScope::NewLanes => false,
+                crate::policy::ActivationScope::NewAndColdLanes => {
+                    temperature != crate::policy::CacheTemperature::Cold
+                }
+                crate::policy::ActivationScope::Immediate => !current.forced_cache_transition(),
+            };
         let snapshot = if use_active {
             current
         } else {
@@ -1418,52 +1428,34 @@ impl Server {
         let forced_immediate = use_active
             && scope == crate::policy::ActivationScope::Immediate
             && snapshot.forced_cache_transition();
-        let mut resolved = match self.resolve_policy_snapshot(
-            runtime,
-            &snapshot,
-            facts,
-            credentials,
-            lane,
-            forced_immediate,
-        ) {
-            Ok(resolved) => resolved,
-            Err(_)
-                if use_active
-                    && scope == crate::policy::ActivationScope::Immediate
-                    && !forced_immediate
-                    && pinned_revision.is_some_and(|revision| revision != current_revision_id) =>
-            {
-                let revision_id = pinned_revision.expect("the guarded case is pinned");
-                let pinned = runtime.capture_revision_with_evidence(revision_id, &evidence)?;
-                self.resolve_policy_snapshot(runtime, &pinned, facts, credentials, lane, false)?
-            }
-            Err(error) => return Err(error),
-        };
-        Self::attach_plan_account(&mut resolved.plan, &facts.accounts);
-        let mut decision = policy_transition(
-            &lane_state,
-            &resolved.plan,
-            scope,
-            resolved.snapshot.forced_cache_transition(),
-        );
-
-        if use_active
-            && scope == crate::policy::ActivationScope::Immediate
-            && matches!(
-                decision,
-                crate::policy::LaneTransitionDecision::Denied(
-                    crate::policy::TransitionDenied::WarmCacheLoss
-                )
-            )
-            && let Some(revision_id) = pinned_revision
-            && revision_id != current_revision_id
-        {
-            let pinned = runtime.capture_revision_with_evidence(revision_id, &evidence)?;
-            resolved =
-                self.resolve_policy_snapshot(runtime, &pinned, facts, credentials, lane, false)?;
+        let resolve = |snapshot: &Arc<crate::policy::PolicySnapshot>, forced| {
+            let mut resolved =
+                self.resolve_policy_snapshot(runtime, snapshot, facts, credentials, lane, forced)?;
             Self::attach_plan_account(&mut resolved.plan, &facts.accounts);
-            decision = policy_transition(&lane_state, &resolved.plan, scope, false);
-        }
+            let decision = policy_transition(&lane_state, &resolved.plan, scope, forced);
+            Ok::<_, PolicyAttemptError>((resolved, decision))
+        };
+        let (resolved, decision) = match resolve(&snapshot, forced_immediate) {
+            Ok((
+                _,
+                crate::policy::LaneTransitionDecision::Denied(
+                    crate::policy::TransitionDenied::WarmCacheLoss,
+                ),
+            ))
+            | Err(PolicyAttemptError::Resolve {
+                failure:
+                    crate::policy::ResolveFailure::NoRoute
+                    | crate::policy::ResolveFailure::RouteUnavailable { .. },
+                ..
+            }) if keep_on_refusal => {
+                let pinned = runtime.capture_revision_with_evidence(
+                    earlier.expect("only an older pin can retain its revision"),
+                    &evidence,
+                )?;
+                resolve(&pinned, false)?
+            }
+            result => result?,
+        };
         if let crate::policy::LaneTransitionDecision::Denied(reason) = decision {
             return Err(PolicyAttemptError::Transition {
                 revision_id: resolved
@@ -1611,12 +1603,31 @@ impl Server {
         // The request's own credential for the provider it fell back to
         // names the account, or none does.
         Self::attach_plan_account(&mut plan, &failed.continuation.accounts);
-        let decision = policy_transition(
-            &failed.continuation.lane_state,
-            &plan,
-            failed.continuation.activation_scope,
-            failed.continuation.snapshot.forced_cache_transition(),
-        );
+        let lane = &failed.continuation.lane_state;
+        let decision = match &failed.pin_transition {
+            crate::policy::LaneTransitionDecision::Replace {
+                source: crate::policy::TransitionSource::Activation,
+                ..
+            } => {
+                // The request already adopted this revision. Check the hop
+                // against the original cache and keep its activation fence.
+                crate::policy::decide_transition(
+                    lane,
+                    plan.pin_identity().expect("a fallback has a pin identity"),
+                    crate::policy::TransitionCause::ActivationFallback {
+                        cache: plan
+                            .fallback_cache_transition
+                            .expect("a fallback crossed an edge"),
+                    },
+                )
+            }
+            _ => policy_transition(
+                lane,
+                &plan,
+                failed.continuation.activation_scope,
+                failed.continuation.snapshot.forced_cache_transition(),
+            ),
+        };
         if let crate::policy::LaneTransitionDecision::Denied(reason) = decision {
             return Err(PolicyAttemptError::Transition {
                 revision_id,
@@ -4427,6 +4438,111 @@ api_key = "sk-proj-test"
                 source: crate::policy::TransitionSource::Activation,
                 ..
             }
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_warm_lane_adopts_a_new_fallback_without_moving_its_primary() {
+        use crate::policy::{
+            BoundaryConsent, CacheTemperature, CacheTransitionPolicy, FailureClass,
+            FallbackPermission, LaneTransitionDecision, PolicyEdit, PolicyEditOperation, RouteStep,
+            TransitionSource,
+        };
+
+        let (server, _) = policy_chat_server().await;
+        let mut facts = chat_facts(&server);
+        facts.accounts.insert("openai_api".to_owned(), 1);
+        let credentials = crate::policy::CredentialSnapshot::new();
+        let old = server
+            .resolve_policy_attempt(&facts, &credentials, None, None)
+            .unwrap();
+        let mut lane = unpinned_lane();
+        lane.pin = old.plan.pin_identity().map(crate::store::LanePin::from);
+        let old_revision = server.routing_snapshot().unwrap().active_revision;
+        let route_id = old.plan.route_id.clone().unwrap();
+        let mut route = old_revision
+            .document
+            .document()
+            .routes
+            .iter()
+            .find(|route| route.id == route_id)
+            .unwrap()
+            .clone();
+        let mut candidate = route.chain.first.clone();
+        candidate.id = crate::policy::CandidateId::new("backup").unwrap();
+        candidate.model = crate::policy::CandidateModel::Exact {
+            model_id: "backup-model".to_owned(),
+        };
+        let mut step = RouteStep {
+            edge: crate::policy::CandidateEdge {
+                preflight: FallbackPermission::Disabled,
+                post_send: vec![FailureClass::ServerError],
+                billed_boundary: BoundaryConsent::Deny,
+                ambiguous_transport: BoundaryConsent::Deny,
+                cache_transition: CacheTransitionPolicy::AllowWhenCold,
+            },
+            candidate,
+        };
+        let mut revision = old_revision.revision_id;
+        for (consent, can_fall_back) in [
+            (CacheTransitionPolicy::AllowWhenCold, false),
+            (CacheTransitionPolicy::AllowCacheLoss, true),
+        ] {
+            step.edge.cache_transition = consent;
+            route.chain.steps = vec![step.clone()];
+            revision = server
+                .save_routing_edit(
+                    revision,
+                    &PolicyEdit {
+                        operations: vec![PolicyEditOperation::ReplaceRoute {
+                            id: route_id.clone(),
+                            route: route.clone(),
+                        }],
+                    },
+                    None,
+                )
+                .unwrap()
+                .activation
+                .revision
+                .revision_id;
+            for temperature in [CacheTemperature::Warm, CacheTemperature::Unknown] {
+                let active = server
+                    .resolve_policy_attempt(
+                        &facts,
+                        &credentials,
+                        Some(&lane),
+                        Some(&lane_facts(&lane, temperature)),
+                    )
+                    .unwrap();
+                assert_eq!(active.plan.policy_revision, Some(revision));
+                assert_ne!(active.plan.route_fingerprint, old.plan.route_fingerprint);
+                assert_eq!(active.plan.effective_model, old.plan.effective_model);
+                let backup = server.continue_policy_attempt(&active, FailureClass::ServerError);
+                if can_fall_back {
+                    let backup = backup.unwrap().expect("the new edge permits cache loss");
+                    assert_eq!(backup.plan.effective_model, "backup-model");
+                    assert!(
+                        matches!(backup.pin_transition, LaneTransitionDecision::Replace {
+                        source: TransitionSource::Activation, ref new_pin, ..
+                    } if new_pin.policy_revision_id == revision)
+                    );
+                } else {
+                    assert!(backup.is_err_and(|error| error.is_route_unavailable()));
+                }
+            }
+        }
+        facts.accounts.insert("openai_api".to_owned(), 2);
+        // A different account is not a cache-preserving adoption. The old
+        // policy also refuses that account move with these warm lane facts.
+        assert!(matches!(
+            server.resolve_policy_attempt(
+                &facts,
+                &credentials,
+                Some(&lane),
+                Some(&lane_facts(&lane, CacheTemperature::Warm)),
+            ),
+            Err(super::PolicyAttemptError::Transition { revision_id, .. })
+                if revision_id == old_revision.revision_id
         ));
     }
 
