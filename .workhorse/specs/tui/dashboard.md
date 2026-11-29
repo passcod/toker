@@ -385,6 +385,10 @@ The page MUST be able to clear that mark, as [WSAFE](../wire/safeguards.md#a-rej
 
 The settings page MUST show and edit the gate settings, the notice style of each frontend profile, the session and ping header names, whether the idle-sleep lock is held, and the extra transcript roots.
 
+The settings page MUST show each extra transcript root separately and offer an add action even when none are configured.
+It MUST let the operator edit or remove one extra transcript root without changing the others.
+It MUST treat a comma in a transcript root as part of the path.
+
 A token count MUST be accepted in full, and in the same shorthand the dashboard displays it in.
 
 A setting left unset MUST say what it falls back to.

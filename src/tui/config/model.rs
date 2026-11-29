@@ -282,7 +282,8 @@ pub(super) enum Row {
     SessionHeaders,
     PingHeader,
     Awake,
-    TranscriptRoots,
+    TranscriptRoot(usize),
+    AddTranscriptRoot,
     NoticeDefault,
     /// One profile's notice style, by its place in [`Snapshot::profiles`].
     Notice(usize),
@@ -335,7 +336,7 @@ impl Target {
             Target::Setting(Row::ColdIdleMin) => "minutes",
             Target::Setting(Row::SessionHeaders) => "names",
             Target::Setting(Row::PingHeader) => "name",
-            Target::Setting(Row::TranscriptRoots) => "paths",
+            Target::Setting(Row::TranscriptRoot(_) | Row::AddTranscriptRoot) => "path",
             Target::Setting(_) => "style",
             Target::Slot(_) => "slot",
         }
@@ -365,6 +366,7 @@ pub(super) enum Change {
     Tokens(Option<u64>),
     Minutes(Option<f64>),
     List(Option<Vec<String>>),
+    Path(String),
 }
 
 /// What the form's check makes of what has been typed: the refusal to show
@@ -449,9 +451,9 @@ pub(super) fn judge(
         Target::Setting(Row::SessionHeaders) => list(empty, typed, check::parse_headers, || {
             "empty uses the built-in names".to_owned()
         }),
-        Target::Setting(Row::TranscriptRoots) => list(empty, typed, check::parse_paths, || {
-            "empty adds no directory".to_owned()
-        }),
+        Target::Setting(Row::TranscriptRoot(_) | Row::AddTranscriptRoot) => {
+            Ok((Change::Path(check::parse_path(buffer)?), None))
+        }
         Target::Setting(Row::PingHeader) => text(
             empty,
             typed,
@@ -775,6 +777,13 @@ impl State {
             .snapshot
             .as_ref()
             .map_or(0, |snapshot| snapshot.profiles().len());
+        let roots = self.snapshot.as_ref().map_or(0, |snapshot| {
+            snapshot
+                .settings
+                .transcript_roots
+                .as_ref()
+                .map_or(0, Vec::len)
+        });
         vec![
             (
                 "gates",
@@ -788,12 +797,11 @@ impl State {
             ),
             (
                 "session",
-                vec![
-                    Row::SessionHeaders,
-                    Row::PingHeader,
-                    Row::Awake,
-                    Row::TranscriptRoots,
-                ],
+                [Row::SessionHeaders, Row::PingHeader, Row::Awake]
+                    .into_iter()
+                    .chain((0..roots).map(Row::TranscriptRoot))
+                    .chain(std::iter::once(Row::AddTranscriptRoot))
+                    .collect(),
             ),
             (
                 "notices",
@@ -975,6 +983,7 @@ impl State {
                 self.open_slot(None);
                 None
             }
+            KeyCode::Char('d') if self.view == View::Settings => self.remove_transcript_root(),
             KeyCode::Char('d') if self.view == View::Schedule => {
                 self.remove_slot();
                 None
@@ -1399,8 +1408,14 @@ impl State {
                         settings.cold_idle_min = minutes
                     }
                     (Row::SessionHeaders, Change::List(names)) => settings.session_headers = names,
-                    (Row::TranscriptRoots, Change::List(paths)) => {
-                        settings.transcript_roots = paths
+                    (Row::AddTranscriptRoot, Change::Path(path)) => {
+                        settings
+                            .transcript_roots
+                            .get_or_insert_with(Vec::new)
+                            .push(path);
+                    }
+                    (Row::TranscriptRoot(at), Change::Path(path)) => {
+                        *settings.transcript_roots.as_mut()?.get_mut(at)? = path;
                     }
                     (Row::PingHeader, Change::Text(name)) => settings.ping_header = name,
                     (Row::NoticeDefault, Change::Text(style)) => settings.notice_default = style,
@@ -1410,6 +1425,18 @@ impl State {
             }
             _ => None,
         }
+    }
+
+    fn remove_transcript_root(&mut self) -> Option<Command> {
+        if !self.reachable() || self.in_flight {
+            return None;
+        }
+        let Row::TranscriptRoot(at) = self.row()? else {
+            return None;
+        };
+        let mut settings = self.snapshot.as_ref()?.settings.clone();
+        settings.transcript_roots.as_mut()?.remove(at);
+        Some(self.put("settings", "config-edit", settings_body(&settings)))
     }
 
     fn put(&mut self, path: &'static str, control: &'static str, body: Value) -> Command {
@@ -1456,12 +1483,14 @@ fn current_text(target: Target, snapshot: &Snapshot) -> String {
             .as_ref()
             .map(|names| names.join(", "))
             .unwrap_or_default(),
-        Target::Setting(Row::TranscriptRoots) => snapshot
+        Target::Setting(Row::TranscriptRoot(at)) => snapshot
             .settings
             .transcript_roots
             .as_ref()
-            .map(|paths| paths.join(", "))
+            .and_then(|paths| paths.get(at))
+            .cloned()
             .unwrap_or_default(),
+        Target::Setting(Row::AddTranscriptRoot) => String::new(),
         Target::Setting(Row::PingHeader) => {
             snapshot.settings.ping_header.clone().unwrap_or_default()
         }

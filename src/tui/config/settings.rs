@@ -29,7 +29,8 @@ fn label(row: Row, snapshot: &Snapshot) -> String {
         Row::SessionHeaders => "session headers".to_owned(),
         Row::PingHeader => "ping header".to_owned(),
         Row::Awake => "idle-sleep lock".to_owned(),
-        Row::TranscriptRoots => "transcript roots".to_owned(),
+        Row::TranscriptRoot(_) => "transcript root".to_owned(),
+        Row::AddTranscriptRoot => "add transcript root".to_owned(),
         Row::NoticeDefault => "default notice style".to_owned(),
         Row::Notice(at) => snapshot.profiles().get(at).cloned().unwrap_or_default(),
         Row::Port => "listener port".to_owned(),
@@ -108,7 +109,12 @@ fn value(row: Row, snapshot: &Snapshot) -> Vec<Span<'static>> {
             Some(name) => set(name.clone()),
             None => fallback(crate::config::DEFAULT_PING_HEADER, "built-in"),
         },
-        Row::TranscriptRoots => list(&settings.transcript_roots, None),
+        Row::TranscriptRoot(at) => settings
+            .transcript_roots
+            .as_ref()
+            .and_then(|roots| roots.get(at))
+            .map_or_else(Vec::new, |path| set(path.clone())),
+        Row::AddTranscriptRoot => vec![toned("enter to add", Tone::Dim)],
         Row::NoticeDefault => match &settings.notice_default {
             Some(style) => set(style.clone()),
             None => fallback(snapshot.default_notice(), "built-in"),

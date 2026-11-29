@@ -359,7 +359,7 @@ fn the_snapshot_becomes_the_rows_the_page_lists() {
     let rows = settings.rows();
     assert_eq!(rows.first(), Some(&Row::Quota));
     assert!(rows.contains(&Row::SessionHeaders));
-    assert!(rows.contains(&Row::TranscriptRoots));
+    assert!(rows.contains(&Row::AddTranscriptRoot));
     assert!(rows.contains(&Row::Notice(0)));
 }
 
@@ -836,21 +836,87 @@ fn a_header_with_a_space_in_it_is_refused() {
     assert!(ctrl_s(&mut state).is_none());
 }
 
+fn receive_roots(state: &mut State, roots: Value) {
+    let mut snapshot = snapshot_body();
+    snapshot["settings"]["transcript_roots"] = roots;
+    state.receive(Reply::Command(
+        Command::snapshot("config-snapshot"),
+        ok(snapshot),
+    ));
+}
+
 #[test]
-fn transcript_roots_are_edited_as_comma_separated_paths() {
+fn a_transcript_root_with_a_comma_can_be_added_and_edited() {
     let mut state = settings_page();
-    on(&mut state, Row::TranscriptRoots);
-    press(&mut state, KeyCode::Char('e'));
-    type_in(&mut state, "/harness/.claude, ~/other");
+    receive_roots(&mut state, json!(["~/existing"]));
+    on(&mut state, Row::AddTranscriptRoot);
+    assert!(press(&mut state, KeyCode::Enter).is_none());
+    type_in(&mut state, "/harness/dev,prod/.claude");
     let body = ctrl_s(&mut state).expect("a request").body.expect("a body");
     assert_eq!(
         body["transcript_roots"],
-        json!(["/harness/.claude", "~/other"])
+        json!(["~/existing", "/harness/dev,prod/.claude"])
     );
+    assert_eq!(body["ping_header"], "x-toker-ping");
+    assert!(answered(&mut state, 200, json!({})).is_some());
+    receive_roots(&mut state, body["transcript_roots"].clone());
 
-    let mut state = settings_page();
-    on(&mut state, Row::TranscriptRoots);
+    let drawn = frame(&state, 120, 40, false);
+    for path in ["~/existing", "/harness/dev,prod/.claude"] {
+        assert!(
+            drawn
+                .lines()
+                .any(|line| line.contains("transcript root") && line.contains(path))
+        );
+    }
+    on(&mut state, Row::TranscriptRoot(1));
     press(&mut state, KeyCode::Char('e'));
+    assert_eq!(
+        state.editing().expect("a form").buffer,
+        "/harness/dev,prod/.claude"
+    );
+    type_in(&mut state, ",backup");
+    let body = ctrl_s(&mut state).expect("a request").body.expect("a body");
+    assert_eq!(
+        body["transcript_roots"],
+        json!(["~/existing", "/harness/dev,prod/.claude,backup"])
+    );
+}
+
+#[test]
+fn removing_a_transcript_root_keeps_its_neighbours() {
+    let mut state = settings_page();
+    receive_roots(&mut state, json!(["~/first", "~/drop,this", "~/last"]));
+    on(&mut state, Row::AddTranscriptRoot);
+    assert!(press(&mut state, KeyCode::Char('d')).is_none());
+    on(&mut state, Row::TranscriptRoot(1));
+    let command = press(&mut state, KeyCode::Char('d')).expect("a removal");
+    let body = command.body.expect("a body");
+    assert_eq!(body["transcript_roots"], json!(["~/first", "~/last"]));
+    assert!(answered(&mut state, 200, json!({})).is_some());
+    receive_roots(&mut state, body["transcript_roots"].clone());
+    on(&mut state, Row::TranscriptRoot(1));
+    let command = press(&mut state, KeyCode::Char('d')).expect("a removal");
+    assert_eq!(
+        command.body.expect("a body")["transcript_roots"],
+        json!(["~/first"])
+    );
+    assert!(answered(&mut state, 200, json!({})).is_some());
+    receive_roots(&mut state, json!(["~/first"]));
+    on(&mut state, Row::TranscriptRoot(0));
+    let command = press(&mut state, KeyCode::Char('d')).expect("a removal");
+    assert_eq!(command.body.expect("a body")["transcript_roots"], json!([]));
+    assert!(answered(&mut state, 200, json!({})).is_some());
+    receive_roots(&mut state, json!([]));
+    assert_eq!(state.row(), Some(Row::AddTranscriptRoot));
+}
+
+#[test]
+fn a_transcript_root_must_not_be_empty_or_relative() {
+    let mut state = settings_page();
+    on(&mut state, Row::AddTranscriptRoot);
+    press(&mut state, KeyCode::Char('e'));
+    assert!(ctrl_s(&mut state).is_none(), "an empty path is refused");
     type_in(&mut state, "relative");
     assert!(ctrl_s(&mut state).is_none(), "a relative path is refused");
 }

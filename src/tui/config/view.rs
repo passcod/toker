@@ -46,10 +46,11 @@ pub(super) const ON_PROVIDERS: [(&str, &str); 8] = [
     ("enter", "open the first route that reaches it"),
 ];
 
-pub(super) const ON_SETTINGS: [(&str, &str); 3] = [
+pub(super) const ON_SETTINGS: [(&str, &str); 4] = [
     ("space", "switch a gate or the lock"),
     ("e", "edit the row in a form"),
     ("enter", "switch or edit, as the row takes"),
+    ("d", "remove the selected transcript root"),
 ];
 
 pub(super) const ON_SCHEDULE: [(&str, &str); 5] = [

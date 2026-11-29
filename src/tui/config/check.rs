@@ -115,15 +115,12 @@ pub(super) fn parse_headers(text: &str) -> Result<Vec<String>, String> {
     pieces(text).into_iter().map(parse_header).collect()
 }
 
-/// Directories, comma separated. A leading `~/` is expanded by the service
-/// where it is read, so it is kept as typed.
-pub(super) fn parse_paths(text: &str) -> Result<Vec<String>, String> {
-    let paths = pieces(text);
-    match paths.iter().find(|path| !path.starts_with(['/', '~'])) {
-        Some(path) => Err(format!(
-            "{path:?} is not an absolute path: start it with / or ~/"
-        )),
-        None => Ok(paths.into_iter().map(str::to_owned).collect()),
+/// One directory, kept as typed. The service expands a leading `~/`.
+pub(super) fn parse_path(path: &str) -> Result<String, String> {
+    if path.starts_with('/') || path.starts_with("~/") {
+        Ok(path.to_owned())
+    } else {
+        Err("enter an absolute path starting with / or ~/".to_owned())
     }
 }
 
@@ -231,10 +228,12 @@ mod tests {
     #[test]
     fn paths_must_be_absolute_or_home_relative() {
         assert_eq!(
-            parse_paths("/harness/.claude, ~/other"),
-            Ok(vec!["/harness/.claude".to_owned(), "~/other".to_owned()])
+            parse_path("/harness/dev,prod/.claude "),
+            Ok("/harness/dev,prod/.claude ".to_owned())
         );
-        assert!(parse_paths("relative/dir").is_err());
+        assert_eq!(parse_path("~/other"), Ok("~/other".to_owned()));
+        assert!(parse_path("relative/dir").is_err());
+        assert!(parse_path("~someone/dir").is_err());
     }
 
     #[test]
