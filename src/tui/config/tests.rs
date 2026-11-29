@@ -486,7 +486,7 @@ fn nothing_is_applied_locally_until_the_service_says_so() {
     // A successful edit is followed by a fresh read, which is what the page
     // then believes.
     let next = answered(&mut state, 200, Value::Null).expect("a refresh follows");
-    assert_eq!(next.name, "snapshot");
+    assert_eq!(next.name, "edit-refresh");
 }
 
 #[test]
@@ -607,8 +607,11 @@ fn editing_an_endpoint_sends_what_was_typed_and_an_empty_entry_clears_it() {
     );
     // The form stays until the service has taken it.
     assert!(state.editing().is_some());
-    answered(&mut state, 200, json!({"ok": true}));
+    let refresh = answered(&mut state, 200, json!({"ok": true})).expect("post-edit refresh");
     assert!(state.editing().is_none(), "taken, so closed");
+    let mut snapshot = snapshot_body();
+    snapshot["providers"][3]["upstream"] = json!("http://mine.invalid");
+    state.receive(Reply::Command(refresh, ok(snapshot)));
 
     // The form opens on what is stored, so it can be changed, and an empty
     // entry clears the value, returning it to the built-in one.
@@ -669,7 +672,10 @@ fn codex_holds_no_credential_to_enter_but_has_its_handshake_settings() {
     let body = ctrl_s(&mut state).expect("a request").body.expect("a body");
     assert_eq!(body["client_version"], json!("9.9.9"));
     assert_eq!(body["refresh_url"], json!("http://login.invalid/token"));
-    answered(&mut state, 200, Value::Null);
+    let refresh = answered(&mut state, 200, Value::Null).expect("post-edit refresh");
+    let mut snapshot = snapshot_body();
+    snapshot["providers"][2]["client_version"] = json!("9.9.9");
+    state.receive(Reply::Command(refresh, ok(snapshot.clone())));
 
     press(&mut state, KeyCode::Char('f'));
     for _ in 0.."http://login.invalid/token".len() {
@@ -678,13 +684,19 @@ fn codex_holds_no_credential_to_enter_but_has_its_handshake_settings() {
     type_in(&mut state, "http://login.example/oauth");
     let body = ctrl_s(&mut state).expect("a request").body.expect("a body");
     assert_eq!(body["refresh_url"], json!("http://login.example/oauth"));
-    answered(&mut state, 200, Value::Null);
+    let refresh = answered(&mut state, 200, Value::Null).expect("post-edit refresh");
+    snapshot["providers"][2]["refresh_url"] = json!("http://login.example/oauth");
+    state.receive(Reply::Command(refresh, ok(snapshot.clone())));
 
     let body = press(&mut state, KeyCode::Char('p'))
         .expect("a request")
         .body
         .expect("a body");
     assert_eq!(body["version_probe"], json!(false), "on until switched off");
+
+    let refresh = answered(&mut state, 200, Value::Null).expect("post-edit refresh");
+    snapshot["providers"][2]["version_probe"] = json!(false);
+    state.receive(Reply::Command(refresh, ok(snapshot)));
 
     // Another provider has none of them.
     state.select(1);
@@ -836,19 +848,20 @@ fn a_header_with_a_space_in_it_is_refused() {
     assert!(ctrl_s(&mut state).is_none());
 }
 
-fn receive_roots(state: &mut State, roots: Value) {
+fn receive_roots(state: &mut State, command: Command, roots: Value) {
     let mut snapshot = snapshot_body();
     snapshot["settings"]["transcript_roots"] = roots;
-    state.receive(Reply::Command(
-        Command::snapshot("config-snapshot"),
-        ok(snapshot),
-    ));
+    state.receive(Reply::Command(command, ok(snapshot)));
 }
 
 #[test]
 fn a_transcript_root_with_a_comma_can_be_added_and_edited() {
     let mut state = settings_page();
-    receive_roots(&mut state, json!(["~/existing"]));
+    receive_roots(
+        &mut state,
+        Command::snapshot("config-snapshot"),
+        json!(["~/existing"]),
+    );
     on(&mut state, Row::AddTranscriptRoot);
     assert!(press(&mut state, KeyCode::Enter).is_none());
     type_in(&mut state, "/harness/dev,prod/.claude");
@@ -858,8 +871,8 @@ fn a_transcript_root_with_a_comma_can_be_added_and_edited() {
         json!(["~/existing", "/harness/dev,prod/.claude"])
     );
     assert_eq!(body["ping_header"], "x-toker-ping");
-    assert!(answered(&mut state, 200, json!({})).is_some());
-    receive_roots(&mut state, body["transcript_roots"].clone());
+    let refresh = answered(&mut state, 200, json!({})).expect("post-edit refresh");
+    receive_roots(&mut state, refresh, body["transcript_roots"].clone());
 
     let drawn = frame(&state, 120, 40, false);
     for path in ["~/existing", "/harness/dev,prod/.claude"] {
@@ -886,28 +899,41 @@ fn a_transcript_root_with_a_comma_can_be_added_and_edited() {
 #[test]
 fn removing_a_transcript_root_keeps_its_neighbours() {
     let mut state = settings_page();
-    receive_roots(&mut state, json!(["~/first", "~/drop,this", "~/last"]));
+    receive_roots(
+        &mut state,
+        Command::snapshot("config-snapshot"),
+        json!(["~/first", "~/drop,this", "~/last"]),
+    );
     on(&mut state, Row::AddTranscriptRoot);
     assert!(press(&mut state, KeyCode::Char('d')).is_none());
     on(&mut state, Row::TranscriptRoot(1));
     let command = press(&mut state, KeyCode::Char('d')).expect("a removal");
     let body = command.body.expect("a body");
     assert_eq!(body["transcript_roots"], json!(["~/first", "~/last"]));
-    assert!(answered(&mut state, 200, json!({})).is_some());
-    receive_roots(&mut state, body["transcript_roots"].clone());
+    assert!(press(&mut state, KeyCode::Char('d')).is_none());
+    let refresh = answered(&mut state, 200, json!({})).expect("post-edit refresh");
+    receive_roots(
+        &mut state,
+        Command::snapshot("config-snapshot"),
+        json!(["~/first", "~/drop,this", "~/last"]),
+    );
+    assert!(press(&mut state, KeyCode::Char('e')).is_none());
+    assert!(state.editing().is_none());
+    assert!(press(&mut state, KeyCode::Char('d')).is_none());
+    receive_roots(&mut state, refresh, body["transcript_roots"].clone());
     on(&mut state, Row::TranscriptRoot(1));
     let command = press(&mut state, KeyCode::Char('d')).expect("a removal");
     assert_eq!(
         command.body.expect("a body")["transcript_roots"],
         json!(["~/first"])
     );
-    assert!(answered(&mut state, 200, json!({})).is_some());
-    receive_roots(&mut state, json!(["~/first"]));
+    let refresh = answered(&mut state, 200, json!({})).expect("post-edit refresh");
+    receive_roots(&mut state, refresh, json!(["~/first"]));
     on(&mut state, Row::TranscriptRoot(0));
     let command = press(&mut state, KeyCode::Char('d')).expect("a removal");
     assert_eq!(command.body.expect("a body")["transcript_roots"], json!([]));
-    assert!(answered(&mut state, 200, json!({})).is_some());
-    receive_roots(&mut state, json!([]));
+    let refresh = answered(&mut state, 200, json!({})).expect("post-edit refresh");
+    receive_roots(&mut state, refresh, json!([]));
     assert_eq!(state.row(), Some(Row::AddTranscriptRoot));
 }
 
@@ -1087,7 +1113,7 @@ fn c_clears_the_marks_of_the_focused_providers_bindings() {
             .is_some()
     );
     let next = state.receive(clear_reply(200)).expect("a refresh follows");
-    assert_eq!(next.name, "snapshot");
+    assert_eq!(next.name, "edit-refresh");
 }
 
 #[test]
@@ -1132,7 +1158,7 @@ fn marks_on_several_bindings_clear_one_request_after_another() {
         json!("openrouter.b")
     );
     let refresh = state.receive(clear_reply(200)).expect("then the read");
-    assert_eq!(refresh.name, "snapshot");
+    assert_eq!(refresh.name, "edit-refresh");
 }
 
 #[test]

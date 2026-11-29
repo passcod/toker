@@ -835,9 +835,9 @@ impl State {
     /// a fresh read, because the service is what decides what the rows now
     /// say.
     pub(super) fn receive(&mut self, reply: Reply) -> Option<Command> {
-        self.in_flight = false;
         match reply {
             Reply::Command(_, Err(error)) => {
+                self.in_flight = false;
                 self.unreachable = true;
                 self.pending_clears.clear();
                 // A form is offered only while the service is there to take
@@ -851,6 +851,13 @@ impl State {
                 if command.name == "snapshot" {
                     return self.receive_snapshot(response);
                 }
+                self.in_flight = false;
+                if command.name == "edit-refresh" {
+                    let failed = response.status / 100 != 2;
+                    self.receive_snapshot(response);
+                    self.unreachable = failed;
+                    return None;
+                }
                 if response.status / 100 == 2 {
                     self.error = None;
                     if self.editing.as_ref().is_some_and(|editing| editing.sent) {
@@ -861,7 +868,12 @@ impl State {
                     {
                         return Some(self.clear_command(next));
                     }
-                    return Some(Command::snapshot("config-snapshot"));
+                    // A subsequent edit must not send settings copied from
+                    // before this one, even if a manual refresh is queued.
+                    self.in_flight = true;
+                    let mut refresh = Command::snapshot("config-snapshot");
+                    refresh.name = "edit-refresh";
+                    return Some(refresh);
                 }
                 self.pending_clears.clear();
                 let said = refusal(&response);
@@ -925,6 +937,9 @@ impl State {
 
     /// Handle a key, returning the command it turns into.
     pub(super) fn key(&mut self, key: KeyEvent) -> Option<Command> {
+        if self.in_flight {
+            return None;
+        }
         if self.editing.is_some() {
             return self.edit_key(key);
         }
@@ -1428,7 +1443,7 @@ impl State {
     }
 
     fn remove_transcript_root(&mut self) -> Option<Command> {
-        if !self.reachable() || self.in_flight {
+        if !self.reachable() {
             return None;
         }
         let Row::TranscriptRoot(at) = self.row()? else {

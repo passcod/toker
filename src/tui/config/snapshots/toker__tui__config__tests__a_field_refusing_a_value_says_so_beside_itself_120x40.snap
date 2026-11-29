@@ -17,7 +17,7 @@ expression: "frame(&state, 120, 40, false)"
 │ │ session headers       x-toker-session · x-claude-code-session-id · x-session-id                                    │
 │ │ ping header           x-toker-ping                                                                                 │
 │ │ idle-sleep lock       on                                                                                           │
-│ │ transcript roots      none                                                                                         │
+│ │ add transcript root   enter to add                                                                                 │
 │ ┌─ notices  5 ────────────────────────────────────────────────────────────────────────────────────────────────────── │
 │ │ default notice style  gfm  built-in                                                                                │
 │ │ claude                block  built-in                                                                              │
