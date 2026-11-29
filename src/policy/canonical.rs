@@ -324,6 +324,8 @@ struct SemanticRoute {
     first: SemanticCandidate,
     steps: Vec<SemanticStep>,
     lane_transition: LaneTransitionPolicy,
+    #[serde(skip_serializing_if = "super::document::is_true")]
+    fallback_on_quota_stop: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     honours_server_safeguards: bool,
 }
@@ -338,6 +340,7 @@ impl From<&Route> for SemanticRoute {
             first: SemanticCandidate::from(&route.chain.first),
             steps: route.chain.steps.iter().map(SemanticStep::from).collect(),
             lane_transition: route.lane_transition,
+            fallback_on_quota_stop: route.fallback_on_quota_stop,
             honours_server_safeguards: route.honours_server_safeguards,
         }
     }
@@ -1082,6 +1085,19 @@ mod tests {
         assert_ne!(quiet(4), digest(full_document(honouring)));
     }
 
+    #[test]
+    fn quota_fallback_defaults_on_and_opt_out_changes_the_fingerprint() {
+        let default = full_document(route("Route", None));
+        let json = serde_json::to_value(&default).unwrap();
+        assert!(json["routes"][0].get("fallback_on_quota_stop").is_none());
+        let decoded: PolicyDocument = serde_json::from_value(json).unwrap();
+        assert!(decoded.routes[0].fallback_on_quota_stop);
+        assert_eq!(digest(default.clone()), digest(decoded));
+        let mut opt_out = default.clone();
+        opt_out.routes[0].fallback_on_quota_stop = false;
+        assert_ne!(digest(default), digest(opt_out));
+    }
+
     fn route(display_name: &str, description: Option<&str>) -> Route {
         let mut first = candidate("candidate");
         first.upgrade_policy_id = Some(UpgradePolicyId::new("upgrade").unwrap());
@@ -1093,6 +1109,7 @@ mod tests {
             }],
         });
         Route {
+            fallback_on_quota_stop: true,
             honours_server_safeguards: false,
             id: RouteId::new("route").unwrap(),
             display_name: display_name.to_owned(),

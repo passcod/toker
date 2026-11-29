@@ -443,6 +443,13 @@ pub(super) fn route_rest(active: &Value, route: &Value, width: usize) -> Vec<Lin
         "lane moves".len() + 2,
         vec![Span::raw(lane_transition_text(route))],
     ));
+    if let Some(enabled) = route.get("fallback_on_quota_stop").and_then(Value::as_bool) {
+        lines.push(field(
+            "quota fallback",
+            16,
+            vec![Span::raw(if enabled { "on" } else { "off" })],
+        ));
+    }
     let handled = route.get("handled_by").unwrap_or(&Value::Null);
     let on = |key: &str| handled.get(key).is_some_and(|block| flag(block, "enabled"));
     let (enabled, disabled): (Vec<_>, Vec<_>) = BLOCKS.iter().partition(|(_, key)| on(key));

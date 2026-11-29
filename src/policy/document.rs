@@ -779,6 +779,8 @@ pub struct Route {
     pub parameters: Vec<StableId>,
     pub chain: RouteChain,
     pub lane_transition: LaneTransitionPolicy,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub fallback_on_quota_stop: bool,
     /// Whether a request asking for server safeguards requires them of this
     /// route's candidates. Absent reads false, so a route that never opts in
     /// keeps its fingerprint across format versions.
@@ -1306,6 +1308,10 @@ fn default_true() -> bool {
     true
 }
 
+pub(super) fn is_true(value: &bool) -> bool {
+    *value
+}
+
 fn is_false(value: &bool) -> bool {
     !value
 }
@@ -1439,6 +1445,7 @@ mod tests {
     #[test]
     fn route_chain_is_nonempty_and_pairs_edges_with_destinations() {
         let route = Route {
+            fallback_on_quota_stop: true,
             honours_server_safeguards: false,
             id: RouteId::new("route").unwrap(),
             display_name: "Route".to_owned(),
@@ -1460,6 +1467,7 @@ mod tests {
     #[test]
     fn honouring_server_safeguards_needs_format_four() {
         let mut route = Route {
+            fallback_on_quota_stop: true,
             honours_server_safeguards: true,
             id: RouteId::new("route").unwrap(),
             display_name: "Route".to_owned(),
@@ -1510,6 +1518,7 @@ mod tests {
     fn nested_string_errors_report_the_specific_path() {
         let mut document = empty_document();
         document.routes.push(Route {
+            fallback_on_quota_stop: true,
             honours_server_safeguards: false,
             id: RouteId::new("route").unwrap(),
             display_name: "Route".to_owned(),
@@ -1575,6 +1584,7 @@ mod tests {
         ];
         let mut document = empty_document();
         document.routes.push(Route {
+            fallback_on_quota_stop: true,
             honours_server_safeguards: false,
             id: RouteId::new("route").unwrap(),
             display_name: "route".to_owned(),

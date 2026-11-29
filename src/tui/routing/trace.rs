@@ -561,6 +561,7 @@ fn thousands(number: u64) -> String {
 /// Why a recorded request cannot be traced.
 pub(super) fn not_replayable_words(code: &str) -> &'static str {
     match code {
+        "local_quota_evidence_not_replayable" => "the local quota decision cannot be replayed",
         "facts_not_recorded" => "it was routed before the resolver's facts were recorded",
         "compaction_evidence_not_recorded" => {
             "a compaction's evidence that the lane was cold was not recorded"

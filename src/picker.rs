@@ -763,6 +763,7 @@ mod tests {
 
         let requested_model = crate::policy::StableId::new("requested_model").unwrap();
         let route = Route {
+            fallback_on_quota_stop: true,
             honours_server_safeguards: false,
             id: RouteId::new("route").unwrap(),
             display_name: "Route".to_owned(),

@@ -1571,18 +1571,29 @@ impl Server {
         failed: &PolicyAttempt,
         failure: crate::policy::FailureClass,
     ) -> Result<Option<PolicyAttempt>, PolicyAttemptError> {
+        self.continue_selected_route(
+            failed,
+            crate::policy::resolve::ContinuationTrigger::Upstream(failure),
+        )
+    }
+
+    pub(crate) fn continue_selected_route(
+        &self,
+        failed: &PolicyAttempt,
+        trigger: crate::policy::resolve::ContinuationTrigger,
+    ) -> Result<Option<PolicyAttempt>, PolicyAttemptError> {
         let revision_id = failed
             .plan
             .policy_revision
             .expect("a resolved plan carries its revision");
-        let plan = crate::policy::resolve_after_failure(
+        let plan = crate::policy::resolve::continue_route(
             failed.continuation.snapshot.policy(),
             failed.continuation.snapshot.inventory(),
             &failed.continuation.learning,
             &failed.continuation.availability,
             &failed.continuation.circuits,
             &failed.plan,
-            failure,
+            trigger,
         )
         .map_err(|failure| PolicyAttemptError::Resolve {
             failure,
@@ -4966,7 +4977,7 @@ api_key = "sk-proj-test"
                     crate::store::PolicyRoutingOutcome::Attempt { candidate_id, .. } => {
                         Some(candidate_id.as_str())
                     }
-                    crate::store::PolicyRoutingOutcome::RouteUnavailable { .. } => None,
+                    _ => None,
                 }),
             Some("backup")
         );

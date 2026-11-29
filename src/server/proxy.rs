@@ -70,9 +70,7 @@ use super::record::{
     record_measurement, record_openai_cold, record_openai_cold_quiet, record_unroutable, refused,
     retry_after_ms,
 };
-use super::record_anthropic::{
-    AnthropicRecordCtx, QuotaBlockedRecord, record_anthropic_released, record_quota_blocked,
-};
+use super::record_anthropic::AnthropicRecordCtx;
 
 /// Request bodies are buffered for gating and canonical translation; 64 MiB
 /// is far beyond any chat body, so hitting the cap is a client bug worth a
@@ -307,82 +305,26 @@ pub(crate) async fn chat_completions(State(server): State<Server>, request: Requ
             };
         }
     };
-    let gate_model = Some(policy_attempt.plan.effective_model.clone());
+    let quota_release = crate::middleware::canonical::release_marker(&inference.canonical());
+    let quota = super::quota_gate::QuotaCheck {
+        server: &server,
+        headers: &parts.headers,
+        protocol: ProtocolId::OpenAiChat,
+        session: session_id.as_deref(),
+        frontend: frontend.as_deref(),
+        release: quota_release,
+        started,
+        stream: stream_requested,
+    };
+    let (target, policy_attempt) = match quota.select(target, policy_attempt) {
+        Ok(selection) => selection,
+        Err(response) => return *response,
+    };
     let backend = target.provider().clone();
-    let credential = super::quota_gate::request_credential(
-        &server,
-        backend.as_ref(),
-        &parts.headers,
-        ProtocolId::OpenAiChat,
-    );
-    let meters =
-        super::quota_gate::load_meters_for(&server, backend.id(), credential.account_number);
-    let release = crate::middleware::canonical::release_marker(&inference.canonical());
-    if let Some((release, grant)) = super::quota_gate::grant_release(
-        &server,
-        session_id.as_deref(),
-        backend.id(),
-        credential.account_number,
-        release,
-        meters.as_ref(),
-    ) {
-        record_anthropic_released(
-            &server,
-            session_id
-                .as_deref()
-                .expect("a granted release has a session"),
-            backend.id(),
-            "openai_chat",
-            release,
-            &grant,
-            meters.as_ref(),
-            frontend.as_deref(),
-        );
-    }
+    let gate_model = Some(policy_attempt.plan.effective_model.clone());
     inference.strip_release(&original);
     let pin_transition = Some(policy_attempt.pin_transition.clone());
     let attempt = inference.prepare_policy(target.clone(), policy_attempt.plan.clone());
-    if let Some(block) = super::quota_gate::decide_block(
-        &server,
-        backend.id(),
-        session_id.as_deref(),
-        credential.account_number,
-        frontend.as_deref(),
-        meters,
-    ) {
-        let body = cold::ColdBlocking::openai_turn(
-            &block.text,
-            Some(model.as_str()),
-            stream_requested,
-            facts.now_ms,
-        );
-        record_quota_blocked(QuotaBlockedRecord {
-            server: &server,
-            started,
-            path: "/v1/chat/completions",
-            session_id: session_id.as_deref(),
-            backend_id: backend.id(),
-            credential: &credential,
-            frontend_protocol: "openai_chat",
-            meter: block.meter,
-            resets_at: block.resets_at,
-            context_tokens: block.context_tokens,
-            stale_meters: block.stale_meters.as_ref(),
-            frontend: frontend.as_deref(),
-            requested_model: Some(model.as_str()),
-            effective_model: gate_model.as_deref(),
-        });
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            header::CONTENT_TYPE,
-            if stream_requested {
-                HeaderValue::from_static("text/event-stream")
-            } else {
-                HeaderValue::from_static("application/json")
-            },
-        );
-        return build_response(StatusCode::OK, headers, Body::from(body));
-    }
     let record = Some(RecordCtx {
         frontend: frontend.clone(),
         server: server.clone(),
@@ -551,6 +493,7 @@ pub(crate) async fn chat_completions(State(server): State<Server>, request: Requ
         attempt,
         policy_attempt,
         inference,
+        quota_release,
         super::inference::ChatAttemptInput {
             parts,
             max_tokens: value

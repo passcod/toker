@@ -459,6 +459,7 @@ fn backend_route(
         .then(|| upgrade_id(binding))
         .transpose()?;
     Ok(Route {
+        fallback_on_quota_stop: true,
         honours_server_safeguards: false,
         id: backend_route_id(binding)?,
         display_name: format!("{} route", binding.provider()),

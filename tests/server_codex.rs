@@ -782,6 +782,7 @@ fn messages_codex_fallback_policy_with_model(
         }],
         presentations: vec![],
         routes: vec![Route {
+            fallback_on_quota_stop: true,
             honours_server_safeguards: false,
             id: route_id,
             display_name: "Messages Codex fallback".to_owned(),
@@ -859,6 +860,7 @@ fn responses_fallback_chain(
         }],
         presentations: vec![],
         routes: vec![Route {
+            fallback_on_quota_stop: true,
             honours_server_safeguards: false,
             id: route_id,
             display_name: "Responses fallback".to_owned(),
@@ -1766,12 +1768,164 @@ async fn chat_to_subscription_obeys_the_request_global_quota_gate() {
     assert_eq!(row.frontend.as_deref(), Some("openai_chat"));
     assert_eq!(row.route.as_deref(), Some("openai_chat:anthropic_sub"));
     assert_eq!(row.attempt, None);
-    assert_eq!(row.policy_routing, None);
+    assert!(matches!(
+        row.policy_routing.as_ref().unwrap().outcome,
+        toker::store::PolicyRoutingOutcome::QuotaBlocked { .. }
+    ));
     assert_eq!(
         row.requested_model.as_deref(),
         Some("anthropic_sub/claude-sonnet-5")
     );
     assert_eq!(row.effective_model.as_deref(), Some("claude-sonnet-5"));
+}
+
+#[tokio::test]
+async fn local_quota_stop_falls_back_to_subscription_by_default() {
+    for (tag, protocol, path, enabled, billed) in [
+        (
+            "messages",
+            FrontendProtocol::AnthropicMessages,
+            "/v1/messages",
+            true,
+            false,
+        ),
+        (
+            "chat",
+            FrontendProtocol::OpenaiChat,
+            "/v1/chat/completions",
+            true,
+            false,
+        ),
+        (
+            "opt-out",
+            FrontendProtocol::AnthropicMessages,
+            "/v1/messages",
+            false,
+            false,
+        ),
+        (
+            "billed-only",
+            FrontendProtocol::AnthropicMessages,
+            "/v1/messages",
+            true,
+            true,
+        ),
+        (
+            "failed-subscription-fallback",
+            FrontendProtocol::AnthropicMessages,
+            "/v1/messages",
+            true,
+            false,
+        ),
+    ] {
+        let after_send = tag == "failed-subscription-fallback";
+        let (upstream, mock) = spawn_mock().await;
+        let mut fixture = subscription_responses_config(tag, upstream, Some("held-token"));
+        fixture.config.gates.quota_enabled = true;
+        if billed || after_send {
+            let api = fixture.config.anthropic_api.as_mut().unwrap();
+            api.api_key = Some("test-key".into());
+            api.upstream = fixture
+                .config
+                .anthropic_sub
+                .as_ref()
+                .unwrap()
+                .upstream
+                .clone();
+        }
+        let mut policy = messages_codex_fallback_policy_with_model("gpt-5.6-sol").into_document();
+        policy.defaults[0].scope = FrontendScope::Protocol { protocol };
+        let route = &mut policy.routes[0];
+        let mut codex = route.chain.first.clone();
+        codex.model = CandidateModel::Exact {
+            model_id: if after_send {
+                "failed-precommit"
+            } else {
+                "gpt-5.6-sol"
+            }
+            .into(),
+        };
+        route.chain.first = route.chain.steps[0].candidate.clone();
+        route.chain.first.id = CandidateId::new("subscription").unwrap();
+        route.chain.first.binding_id = toker::routing::ANTHROPIC_SUB_MESSAGES.id().clone();
+        route.fallback_on_quota_stop = enabled;
+        if !billed {
+            if after_send {
+                route.chain.steps.push(route.chain.steps[0].clone());
+            }
+            route.chain.steps[0].candidate = codex;
+        }
+        route.chain.steps[0].edge.preflight = FallbackPermission::Disabled;
+        route.chain.steps[0].edge.post_send.clear();
+        let (addr, store) = spawn_toker_with_policy(fixture, policy.validate().unwrap()).await;
+        let now = jiff::Timestamp::now();
+        store
+            .save_account_meters(
+                "anthropic_sub",
+                gate_account(&store),
+                &toker::store::MetersSnapshot {
+                    updated_ms: now.as_millisecond(),
+                    snapshot: json!({"util5h": 1.0, "reset5h": now.as_second() + 3600}),
+                },
+            )
+            .unwrap();
+        let response = client()
+            .post(format!("http://{addr}{path}"))
+            .header("x-toker-session", "quota-fallback")
+            .json(&json!({"model":"asked-model", "messages":[{"role":"user","content":"hello"}], "max_tokens":128, "stream":false}))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let raw = response.text().await.unwrap();
+        if after_send {
+            assert!(raw.contains("failed before acceptance"), "{status}: {raw}");
+            let requests = mock.requests.lock().unwrap();
+            assert_eq!(
+                requests.len(),
+                1,
+                "quota fallback must not reach billed API after a send"
+            );
+            assert_eq!(requests[0].path, "/backend-api/codex/responses");
+            continue;
+        }
+        assert_eq!(status, StatusCode::OK, "{tag}: {raw}");
+        let body: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(body["model"], "asked-model");
+        let requests = mock.requests.lock().unwrap().clone();
+        let rows = wait_for_rows(&store, 1).await;
+        assert!(!store.recent_routed_requests(0, 10).unwrap()[0].replayable());
+        if !enabled || billed {
+            assert!(
+                requests.is_empty(),
+                "{tag}: no upstream should receive the request"
+            );
+            assert_eq!(rows[0].kind, Some(RowKind::Blocked));
+            assert!(rows[0].attempt.is_none());
+            assert!(raw.contains("Stopped by"));
+            continue;
+        }
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].path, "/backend-api/codex/responses");
+        assert_eq!(rows[0].provider.as_deref(), Some("codex_sub"));
+        assert_eq!(rows[0].attempt.as_ref().unwrap().attempt_index.get(), 0);
+        assert!(
+            rows[0]
+                .policy_routing
+                .as_ref()
+                .unwrap()
+                .trace
+                .events
+                .iter()
+                .any(|event| matches!(
+                    event,
+                    toker::store::StoredRoutingTraceEvent::Candidate {
+                        reason: Some(toker::store::StoredSkipReason::LocalQuotaStop),
+                        ..
+                    }
+                ))
+        );
+    }
 }
 
 #[tokio::test]
@@ -2118,7 +2272,7 @@ async fn active_responses_policy_falls_back_from_openrouter_to_anthropic() {
                 toker::store::PolicyRoutingOutcome::Attempt { candidate_id, .. } => {
                     Some(candidate_id.as_str().to_owned())
                 }
-                toker::store::PolicyRoutingOutcome::RouteUnavailable { .. } => None,
+                _ => None,
             })
     };
     assert_eq!(candidate(&rows[0]).as_deref(), Some("primary"));

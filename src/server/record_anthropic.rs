@@ -799,6 +799,7 @@ pub(crate) struct QuotaBlockedRecord<'a> {
     /// The model the request was routed to, where it had been when the row
     /// was written.
     pub(crate) effective_model: Option<&'a str>,
+    pub(crate) plan: Option<&'a crate::policy::AttemptPlan>,
 }
 
 /// Record the quota-block row (the `kind: "blocked"` row).
@@ -829,6 +830,7 @@ pub(crate) fn record_quota_blocked(record: QuotaBlockedRecord<'_>) {
         frontend,
         requested_model,
         effective_model,
+        plan,
     } = record;
     let row = RequestRow {
         safeguards: Default::default(),
@@ -901,9 +903,14 @@ pub(crate) fn record_quota_blocked(record: QuotaBlockedRecord<'_>) {
         betas: None,
         geo: None,
         fast: None,
-        binding_id: None,
+        binding_id: plan.map(|plan| plan.binding_id.clone()),
         attempt: None,
-        policy_routing: None,
+        policy_routing: plan.and_then(|plan| {
+            PolicyRouteProvenance::from_quota_stop(plan).unwrap_or_else(|error| {
+                tracing::error!(%error, "quota stop provenance omitted");
+                None
+            })
+        }),
         lineage: None,
         started_ms: None,
     };

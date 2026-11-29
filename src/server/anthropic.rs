@@ -72,7 +72,7 @@ use crate::ir::Request as IrRequest;
 use crate::ir::canonical::{CanonBlock, CanonToolChoice, CanonicalRequest, ResponseProjection};
 use crate::middleware::cold;
 use crate::middleware::lanes;
-use crate::middleware::quota::{Blocking, Meters, Rendering, grant_for};
+use crate::middleware::quota::{Blocking, Rendering};
 use crate::observe::{AnthropicObserver, SseSplitter};
 use crate::policy::force_newest;
 use crate::providers::{Provider, parse_rate_limits};
@@ -90,9 +90,8 @@ use super::proxy::{
 };
 use super::record::{now_ms, record_unroutable, retry_after_ms};
 use super::record_anthropic::{
-    AnthropicRecordCtx, ColdRecord, QuotaBlockedRecord, error_pair, record_anthropic_cold,
-    record_anthropic_cold_quiet, record_anthropic_cold_recap, record_anthropic_error,
-    record_anthropic_measurement, record_anthropic_released, record_quota_blocked,
+    AnthropicRecordCtx, ColdRecord, error_pair, record_anthropic_cold, record_anthropic_cold_quiet,
+    record_anthropic_cold_recap, record_anthropic_error, record_anthropic_measurement,
 };
 use crate::middleware::model_map;
 
@@ -318,12 +317,8 @@ async fn usage_path(server: Server, request: Request, path: &'static str) -> Res
         crate::policy::RequestFacts,
         crate::policy::CredentialSnapshot,
     )> = None;
-    // The gate's meter snapshot, loaded at most once per request and only
-    // when the gate is armed (every other backend must be a no-op without
-    // even reading meters).
-    let mut meters_snapshot: Option<serde_json::Value> = None;
-    // The credential the gate reads, resolved once per request.
-    let mut request_credential: Option<super::quota_gate::RequestCredential> = None;
+    let mut quota_checked = false;
+    let mut quota_release = None;
     if let Ok(mut ir) = parsed {
         let mut ingress_canonical = (path == "/v1/messages")
             .then(|| translate::from_anthropic(ir.value()).ok())
@@ -648,7 +643,31 @@ async fn usage_path(server: Server, request: Request, path: &'static str) -> Res
                             );
                         }
                     };
-                    policy_attempt = Some(resolved);
+                    if path == "/v1/messages" {
+                        quota_release = ingress_canonical
+                            .as_ref()
+                            .and_then(crate::middleware::canonical::release_marker);
+                        let quota = super::quota_gate::QuotaCheck {
+                            server: &server,
+                            headers: &parts.headers,
+                            protocol: ProtocolId::AnthropicMessages,
+                            session: session_id.as_deref(),
+                            frontend: frontend.as_deref(),
+                            release: quota_release,
+                            started,
+                            stream: !client_wants_json,
+                        };
+                        match quota.select(target, resolved) {
+                            Ok((destination, attempt)) => {
+                                target = destination;
+                                policy_attempt = Some(attempt);
+                                quota_checked = true;
+                            }
+                            Err(response) => return *response,
+                        }
+                    } else {
+                        policy_attempt = Some(resolved);
+                    }
                 }
                 Err(error) if error.is_route_unavailable() => {
                     record_unroutable(
@@ -730,82 +749,11 @@ async fn usage_path(server: Server, request: Request, path: &'static str) -> Res
             transformed = true;
         }
 
-        // ── the quota gate + release marker ──
-        //
-        // Sequence (every step's order is measured, not stylistic):
-        // release check on the ORIGINAL body → grant/record → the
-        // unconditional strip → the gate decision. A release is read
-        // before the strip because the strip removes the very marker the
-        // release is made of.
-        let gate_armed = path == "/v1/messages" && super::quota_gate::armed(&server, backend.id());
-        if gate_armed {
-            let credential = request_credential.get_or_insert_with(|| {
-                super::quota_gate::request_credential(
-                    &server,
-                    backend.as_ref(),
-                    &parts.headers,
-                    ProtocolId::AnthropicMessages,
-                )
-            });
-            meters_snapshot = super::quota_gate::load_meters_for(
-                &server,
-                backend.id(),
-                credential.account_number,
-            );
-        }
         if path == "/v1/messages" {
             match translate::from_anthropic(ir.value()) {
                 Ok(request) => canonical = Some(request),
                 Err(error) => canonical_error = Some(error),
             }
-            // A release: grant/refresh an allowance for the
-            // currently-exhausted meters only, and record it. The gate
-            // fires on the marker + the session id + the toggle
-            // — a sessionless request cannot hold an
-            // allowance.
-            if gate_armed
-                && let Some(session) = session_id.as_deref()
-                && let Some(release) = canonical
-                    .as_ref()
-                    .and_then(crate::middleware::canonical::release_marker)
-            {
-                let meters = meters_snapshot.as_ref().map(Meters::over);
-                let now = now_ms();
-                let fresh = grant_for(meters, now);
-                // A release spends one account's window, so a marker on a
-                // session Toker cannot place yet records nothing.
-                let account_number = request_credential
-                    .as_ref()
-                    .and_then(|credential| credential.account_number);
-                if let Some(account_number) = account_number
-                    && let Err(error) = crate::release::record_grant(
-                        &server.store,
-                        session,
-                        account_number,
-                        release,
-                        &fresh,
-                    )
-                {
-                    tracing::error!(%error, "allowance record failed");
-                }
-                let merged = match account_number {
-                    Some(account_number) => {
-                        crate::release::merged(&server.store, session, account_number, &fresh, now)
-                    }
-                    None => fresh,
-                };
-                record_anthropic_released(
-                    &server,
-                    session,
-                    backend.id(),
-                    "anthropic",
-                    release,
-                    &merged,
-                    meters_snapshot.as_ref(),
-                    frontend.as_deref(),
-                );
-            }
-
             // The strip: UNCONDITIONAL on this path — it runs for every
             // backend and regardless of the gate's toggle, because the
             // marker rule is a frozen public API and a toggled strip would
@@ -887,76 +835,27 @@ async fn usage_path(server: Server, request: Request, path: &'static str) -> Res
         gate_shape = shape;
     }
 
-    // ── the gate decision (after the strip) ──
-    //
-    // Runs on the exact `/v1/messages` path, only for the anthropic_sub
-    // backend (the sole meter source), and only when the gate is enabled —
-    // for every other backend this whole block is a no-op that never even
-    // reads meters. It runs for unparseable bodies too (the decision is
-    // on `gated` alone): a client that cannot parse an event stream still
-    // gets the SSE turn, since `streamFalse` could not be read.
-    let gate_armed = path == "/v1/messages" && super::quota_gate::armed(&server, backend.id());
-    if gate_armed {
-        let credential = request_credential.get_or_insert_with(|| {
-            super::quota_gate::request_credential(
-                &server,
-                backend.as_ref(),
-                &parts.headers,
-                ProtocolId::AnthropicMessages,
-            )
-        });
-        if meters_snapshot.is_none() {
-            // The unparseable-body case: the release/strip section above
-            // never ran, so the snapshot was never loaded.
-            meters_snapshot = super::quota_gate::load_meters_for(
-                &server,
+    // An unparseable request has no policy attempt but retains the legacy
+    // quota notice on the gated backend.
+    if path == "/v1/messages" && !quota_checked {
+        let quota = super::quota_gate::QuotaCheck {
+            server: &server,
+            headers: &parts.headers,
+            protocol: ProtocolId::AnthropicMessages,
+            session: session_id.as_deref(),
+            frontend: frontend.as_deref(),
+            release: None,
+            started,
+            stream: !client_wants_json,
+        };
+        if let Some((credential, block)) = quota.check(backend.as_ref()) {
+            return quota.response(
                 backend.id(),
-                credential.account_number,
+                &credential,
+                block,
+                client_model.as_deref(),
+                None,
             );
-        }
-        if let Some(block) = super::quota_gate::decide_block(
-            &server,
-            backend.id(),
-            session_id.as_deref(),
-            credential.account_number,
-            frontend.as_deref(),
-            meters_snapshot,
-        ) {
-            // Answer 200 with a synthetic assistant turn, never an error
-            // status — measured against a real client (see the module docs).
-            let rendering = if client_wants_json {
-                Rendering::Json
-            } else {
-                Rendering::Sse
-            };
-            let body = Blocking::blocked_turn(&block.text, client_model.as_deref(), rendering);
-            let mut headers = HeaderMap::new();
-            headers.insert(
-                header::CONTENT_TYPE,
-                match rendering {
-                    Rendering::Sse => header::HeaderValue::from_static("text/event-stream"),
-                    Rendering::Json => header::HeaderValue::from_static("application/json"),
-                },
-            );
-            record_quota_blocked(QuotaBlockedRecord {
-                frontend: frontend.as_deref(),
-                requested_model: client_model.as_deref(),
-                effective_model: served_model.as_deref(),
-                server: &server,
-                started,
-                path,
-                session_id: session_id.as_deref(),
-                backend_id: backend.id(),
-                credential,
-                frontend_protocol: "anthropic",
-                meter: block.meter,
-                resets_at: block.resets_at,
-                // The same figure the notice states, or `None` where the
-                // lane table cannot say — "not recorded", never "empty".
-                context_tokens: block.context_tokens,
-                stale_meters: block.stale_meters.as_ref(),
-            });
-            return build_response(StatusCode::OK, headers, Body::from(body));
         }
     }
 
@@ -973,6 +872,7 @@ async fn usage_path(server: Server, request: Request, path: &'static str) -> Res
     // nor a lane (the same verdict the `?`-lane miss reaches).
     // Every failure below is "a lost notice, never a lost request": a
     // store error reads as absence and the request forwards.
+    let gate_armed = path == "/v1/messages" && super::quota_gate::armed(&server, backend.id());
     let cold_armed = path == "/v1/messages" && server.config().gates.cold_enabled;
     if cold_lane_key.is_none() {
         cold_lane_key = gate_shape
@@ -1431,6 +1331,7 @@ async fn usage_path(server: Server, request: Request, path: &'static str) -> Res
         attempt,
         policy_attempt,
         inference_request,
+        quota_release,
         super::inference::MessagesAttemptInput {
             parts,
             record,

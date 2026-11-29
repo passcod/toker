@@ -352,6 +352,11 @@ const ROUTE: &[Field] = &[
     field("parameters", "parameters", Node::List(&Node::Text)),
     field("chain", "candidates", Node::Chain),
     field("lane_transition", "lane transition", LANE_TRANSITION),
+    field(
+        "fallback_on_quota_stop",
+        "fall back on quota stop",
+        Node::Bool(true),
+    ),
     // Saved through its own edit operation rather than inside the route, so
     // setting it can raise the document's format with it.
     field(
@@ -670,7 +675,7 @@ enum Op {
     /// A label with nothing to edit.
     Heading,
     Input(Input),
-    Toggle,
+    Toggle(bool),
     Choice(&'static [&'static str]),
     /// A tagged union's variant, switching rebuilds the variant's fields.
     Tag {
@@ -1040,7 +1045,7 @@ impl Form {
             let switches = !children.is_empty()
                 && children
                     .iter()
-                    .all(|child| matches!(child.op, Op::Flag(_) | Op::Toggle));
+                    .all(|child| matches!(child.op, Op::Flag(_) | Op::Toggle(_)));
             let quiet = !(index..end).contains(&self.focus)
                 && !placed.iter().any(|(at, _)| (index..end).contains(at));
             if matches!(row.op, Op::Heading) && row.depth >= 1 && switches && quiet {
@@ -1405,13 +1410,9 @@ impl Form {
                     },
                 )
             }
-            Op::Toggle => format!(
+            Op::Toggle(_) => format!(
                 "[{}] {}",
-                if get(&self.value, &row.path) == &Value::Bool(true) {
-                    "x"
-                } else {
-                    " "
-                },
+                if self.is_on(row) { "x" } else { " " },
                 row.label
             ),
             Op::Choice(_) => format!(
@@ -1735,7 +1736,7 @@ impl Form {
             }
             Op::Choice(options) => self.cycle_choice(row, options, delta),
             Op::Tag { node } => self.cycle_tag(row, *node, delta),
-            Op::Toggle | Op::Presence { .. } | Op::Flag(_) if (delta > 0) != self.is_on(row) => {
+            Op::Toggle(_) | Op::Presence { .. } | Op::Flag(_) if (delta > 0) != self.is_on(row) => {
                 self.activate(row, false);
             }
             _ => {}
@@ -1744,7 +1745,7 @@ impl Form {
 
     fn is_on(&self, row: &Row) -> bool {
         match &row.op {
-            Op::Toggle => get(&self.value, &row.path) == &Value::Bool(true),
+            Op::Toggle(default) => get(&self.value, &row.path).as_bool().unwrap_or(*default),
             Op::Presence { .. } => !get(&self.value, &row.path).is_null(),
             Op::Flag(option) => get(&self.value, &row.path)
                 .as_array()
@@ -1778,8 +1779,8 @@ impl Form {
     /// Enter and Space: flip a switch, add to a list, or move on.
     fn activate(&mut self, row: &Row, advance: bool) {
         match &row.op {
-            Op::Toggle => {
-                let on = get(&self.value, &row.path) == &Value::Bool(true);
+            Op::Toggle(_) => {
+                let on = self.is_on(row);
                 *get_mut(&mut self.value, &row.path) = Value::Bool(!on);
             }
             Op::Choice(options) => self.cycle_choice(row, options, 1),
@@ -2177,7 +2178,7 @@ fn walk(
             kind,
             optional: *optional,
         }))),
-        Node::Bool(_) => rows.push(row(Op::Toggle)),
+        Node::Bool(default) => rows.push(row(Op::Toggle(*default))),
         Node::Choice(options) => rows.push(row(Op::Choice(options))),
         Node::Object(fields) => {
             rows.push(row(Op::Heading));
@@ -2610,6 +2611,16 @@ mod tests {
         assert_eq!(form.value()["lane_transition"], "preserve_pinned");
         press(&mut form, KeyCode::Left);
         assert_eq!(form.value()["lane_transition"], "allow_immediate");
+    }
+
+    #[test]
+    fn a_route_defaults_to_quota_fallback_and_can_opt_out() {
+        let mut form = record("routes");
+        focus_label(&mut form, "fall back on quota stop");
+        press(&mut form, KeyCode::Char(' '));
+        assert_eq!(form.value()["fallback_on_quota_stop"], false);
+        press(&mut form, KeyCode::Char(' '));
+        assert_eq!(form.value()["fallback_on_quota_stop"], true);
     }
 
     #[test]

@@ -20,8 +20,8 @@ use crate::policy::{
     PolicyEditError, ProfileId, RecordedFacts, StableId, policy_bytes,
 };
 use crate::server::routing_ops::{
-    InventedRequest, NotReplayable, PreviewAgainst, PreviewOutcome, PreviewSubject, ReplayChange,
-    ReplayOutcome, RoutingPreviewRequest,
+    InventedRequest, PreviewAgainst, PreviewOutcome, PreviewSubject, ReplayChange, ReplayOutcome,
+    RoutingPreviewRequest,
 };
 use crate::server::{RoutingControlError, RoutingControlSnapshot, RoutingLaneImpacts, Server};
 use crate::store::{
@@ -842,13 +842,13 @@ fn replay_change_body(change: &ReplayChange) -> Value {
 fn recent_request_body(request: &RecentRequest) -> Value {
     // The one classification: `replayable` is the absence of a reason, not a
     // second walk of the same facts that could disagree with it.
-    let reason = NotReplayable::of(request.facts.as_ref());
+    let reason = request.not_replayable();
     json!({
         "id": request.id,
         "ts_ms": request.ts_ms,
         "policy_revision_id": request.policy_revision_id,
         "replayable": reason.is_none(),
-        "not_replayable_reason": reason.map(NotReplayable::code),
+        "not_replayable_reason": reason.map(|reason| reason.code()),
         "kind": request.kind,
         "requested_model": request.requested_model,
         "routed": {

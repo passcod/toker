@@ -271,6 +271,7 @@ pub struct CompiledRoute {
     edges: Vec<CandidateEdge>,
     fingerprint: RouteFingerprint,
     lane_transition: LaneTransitionPolicy,
+    fallback_on_quota_stop: bool,
     honours_server_safeguards: bool,
 }
 
@@ -293,6 +294,10 @@ impl CompiledRoute {
     pub fn lane_transition(&self) -> LaneTransitionPolicy {
         self.lane_transition
     }
+    pub fn fallback_on_quota_stop(&self) -> bool {
+        self.fallback_on_quota_stop
+    }
+
     /// Whether a request that asks for server safeguards requires them of
     /// this route's candidates.
     pub fn honours_server_safeguards(&self) -> bool {
@@ -889,6 +894,7 @@ impl<'a> Compiler<'a> {
                         edges,
                         fingerprint,
                         lane_transition: route.lane_transition,
+                        fallback_on_quota_stop: route.fallback_on_quota_stop,
                         honours_server_safeguards: route.honours_server_safeguards,
                     },
                 );
@@ -2178,6 +2184,7 @@ mod tests {
                 metadata: None,
             }],
             routes: vec![Route {
+                fallback_on_quota_stop: true,
                 honours_server_safeguards: false,
                 id: route_id("route"),
                 display_name: "Route".to_owned(),

@@ -290,6 +290,7 @@ pub enum StoredSkipReason {
     SelectorUnresolved,
     HealthCircuitOpen,
     PreflightFallbackDisabled,
+    LocalQuotaStop,
     BilledBoundaryDenied,
     WarmCacheTransitionDenied,
     WarmLaneTransitionDenied,
@@ -483,6 +484,7 @@ impl StoredRoutingTraceEvent {
                     Err(reason) => (
                         StoredCandidateState::Skipped,
                         Some(match reason {
+                            SkipReason::LocalQuotaStop => StoredSkipReason::LocalQuotaStop,
                             SkipReason::Disabled => StoredSkipReason::Disabled,
                             SkipReason::BindingUnknown => StoredSkipReason::BindingUnknown,
                             SkipReason::ProviderUnconfigured => {
@@ -876,6 +878,10 @@ pub enum PolicyRoutingOutcome {
     RouteUnavailable {
         attempt_group_id: AttemptGroupId,
     },
+    QuotaBlocked {
+        candidate_id: CandidateId,
+        baseline_model: String,
+    },
 }
 
 impl PolicyRouteProvenance {
@@ -964,6 +970,29 @@ impl PolicyRouteProvenance {
             outcome: PolicyRoutingOutcome::RouteUnavailable { attempt_group_id },
             facts: Some(facts),
         })
+    }
+
+    pub(crate) fn from_quota_stop(plan: &crate::policy::AttemptPlan) -> Result<Option<Self>> {
+        let mut plan = plan.clone();
+        crate::policy::resolve::mark_quota_stop(
+            &mut plan.trace,
+            plan.candidate_id.as_ref(),
+            &plan.effective_model,
+        );
+        let Some(mut routing) = Self::from_attempt_plan(&plan)? else {
+            return Ok(None);
+        };
+        if let PolicyRoutingOutcome::Attempt {
+            candidate_id,
+            baseline_model,
+        } = routing.outcome
+        {
+            routing.outcome = PolicyRoutingOutcome::QuotaBlocked {
+                candidate_id,
+                baseline_model,
+            };
+        }
+        Ok(Some(routing))
     }
 
     pub fn from_attempt_plan(plan: &crate::policy::AttemptPlan) -> Result<Option<Self>> {
@@ -1226,6 +1255,10 @@ impl<'a> From<&'a PolicyRouteProvenance> for FlatPolicyRouting<'a> {
             PolicyRoutingOutcome::Attempt {
                 candidate_id,
                 baseline_model,
+            }
+            | PolicyRoutingOutcome::QuotaBlocked {
+                candidate_id,
+                baseline_model,
             } => (Some(candidate_id), Some(baseline_model.as_str()), None),
             PolicyRoutingOutcome::RouteUnavailable { attempt_group_id } => {
                 (None, None, Some(attempt_group_id))
@@ -1311,7 +1344,7 @@ impl PolicyRouteProvenance {
             }
         }
         match &self.outcome {
-            PolicyRoutingOutcome::Attempt { .. } => {
+            PolicyRoutingOutcome::Attempt { .. } | PolicyRoutingOutcome::QuotaBlocked { .. } => {
                 if self.route.is_none() || terminal.is_some() {
                     return Err(Error::InvalidRoutingState(
                         "an actual attempt has a route and no terminal trace event".into(),
@@ -1337,6 +1370,17 @@ fn validate_request_provenance(row: &RequestRow) -> Result<()> {
                 if row.kind == Some(RowKind::RouteUnavailable) {
                     return Err(Error::InvalidRoutingState(
                         "actual attempt cannot be route-unavailable".into(),
+                    ));
+                }
+            }
+            PolicyRoutingOutcome::QuotaBlocked { baseline_model, .. } => {
+                if row.kind != Some(RowKind::Blocked)
+                    || row.attempt.is_some()
+                    || row.binding_id.is_none()
+                    || baseline_model.is_empty()
+                {
+                    return Err(Error::InvalidRoutingState(
+                        "invalid policy quota stop".into(),
                     ));
                 }
             }
@@ -2844,6 +2888,18 @@ fn read_policy_routing(
             ));
         }
         PolicyRoutingOutcome::RouteUnavailable { attempt_group_id }
+    } else if kind == Some(RowKind::Blocked) {
+        let (Some(candidate_id), Some(baseline_model), Some(_), None, None) =
+            (candidate, baseline, binding_id, attempt, group)
+        else {
+            return Err(Error::InvalidRoutingState(
+                "stored policy quota stop is partial".into(),
+            ));
+        };
+        PolicyRoutingOutcome::QuotaBlocked {
+            candidate_id,
+            baseline_model,
+        }
     } else {
         let (Some(candidate_id), Some(baseline_model), Some(_)) = (candidate, baseline, attempt)
         else {

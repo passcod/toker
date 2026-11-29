@@ -25,7 +25,16 @@ A connect failure and a failure after the connection was accepted MUST be classi
 
 A fall MUST re-check the billed boundary and the warm-cache rule.
 
-The quota gate firing is not a candidate failing, and MUST NOT fall through to a billed provider.
+### Local quota stops
+
+A route MUST allow continuation on a local quota stop by default and MAY explicitly disable it.
+When enabled, a quota stop MUST continue the captured route without requiring ordinary preflight permission on the edge leaving the stopped candidate.
+Subsequent unavailable candidates MUST still obey the ordinary preflight rules.
+A quota-triggered continuation MUST NOT send to a billed or unknown-cost candidate, even after another failure.
+It MUST preserve the binding affinity, cache and lane transition rules.
+The stopped candidate MUST NOT count as an upstream attempt or affect its health circuit.
+The trace MUST identify the quota-stopped candidate.
+When no eligible candidate can serve, Toker MUST return the existing quota notice.
 
 ## When a response is committed
 

@@ -46,7 +46,7 @@ A document using a feature of a later version than it declares MUST be refused.
 A document's fingerprint MUST be a cryptographic hash over a version-specific domain tag and a canonical encoding, with object keys sorted and arrays in their semantic order.
 Each format version MUST have its own domain tag, so that one fingerprint never means two things.
 
-A route fingerprint MUST cover one route's semantics alone: its candidates, edges, alias policies, health circuits, upgrade policies, classifiers, lane transition policy and whether it honours server safeguards.
+A route fingerprint MUST cover one route's semantics alone: its candidates, edges, alias policies, health circuits, upgrade policies, classifiers, lane transition policy, whether it honours server safeguards and whether it falls back on a local quota stop.
 Labels, descriptions and the offer an inventory happens to select MUST NOT take part.
 
 > [!NOTE]

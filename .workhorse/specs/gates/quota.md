@@ -4,7 +4,8 @@ id: GQUOTA
 
 # The quota gate
 
-The quota gate stops a session that would spend past a subscription's rate limit window.
+The quota gate stops an attempt that would spend past a subscription's rate limit window.
+The route may continue without that attempt as [RFALL](../routing/fallback.md#local-quota-stops) specifies.
 This spec covers a window's metered consumption, how it is fitted from the ledger, when the gate fires, and how a session releases past it.
 
 ## Borrowed terms

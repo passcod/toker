@@ -119,6 +119,7 @@ pub enum NotReplayable {
     CompactionEvidenceNotRecorded,
     /// The row predates the recording of the lane's state.
     LaneNotRecorded,
+    LocalQuotaEvidenceNotReplayable,
 }
 
 impl NotReplayable {
@@ -134,6 +135,7 @@ impl NotReplayable {
             Self::FactsNotRecorded => "facts_not_recorded",
             Self::CompactionEvidenceNotRecorded => "compaction_evidence_not_recorded",
             Self::LaneNotRecorded => "lane_not_recorded",
+            Self::LocalQuotaEvidenceNotReplayable => "local_quota_evidence_not_replayable",
         }
     }
 }

@@ -2506,12 +2506,22 @@ pub struct RecentRequest {
     /// The facts the resolver was given. Absent on a row from before they
     /// were recorded, which cannot be replayed.
     pub facts: Option<RecordedFacts>,
+    local_quota_stop: bool,
 }
 
 impl RecentRequest {
     /// Whether the request can be resolved again without a fact assumed.
     pub fn replayable(&self) -> bool {
-        self.facts.as_ref().is_some_and(RecordedFacts::replayable)
+        self.not_replayable().is_none()
+    }
+
+    pub(crate) fn not_replayable(&self) -> Option<crate::policy::facts::NotReplayable> {
+        use crate::policy::facts::NotReplayable;
+        if self.local_quota_stop {
+            Some(NotReplayable::LocalQuotaEvidenceNotReplayable)
+        } else {
+            NotReplayable::of(self.facts.as_ref())
+        }
     }
 }
 
@@ -2530,7 +2540,7 @@ const RECENT_REQUEST_COLUMNS: &str = "id, ts_ms, policy_revision_id, kind, reque
     facts_asks_safeguards, facts_binding_affinity, facts_class,
     facts_lane, facts_lane_route_fingerprint, facts_lane_candidate_id,
     facts_lane_binding_id, facts_lane_effective_model,
-    facts_lane_forced_from, facts_lane_forced_to";
+    facts_lane_forced_from, facts_lane_forced_to, routing_trace";
 
 fn read_recent_request(row: &rusqlite::Row<'_>) -> Result<RecentRequest> {
     let matched = match row.get::<_, Option<String>>("lookup_kind")? {
@@ -2554,7 +2564,23 @@ fn read_recent_request(row: &rusqlite::Row<'_>) -> Result<RecentRequest> {
                 .or(row.get::<_, Option<String>>("rewrite_id")?),
         }),
     };
+    let trace = row
+        .get::<_, Option<String>>("routing_trace")?
+        .map(|json| serde_json::from_str::<super::ledger::StoredRoutingTrace>(&json))
+        .transpose()?;
+    let local_quota_stop = trace.is_some_and(|trace| {
+        trace.events.iter().any(|event| {
+            matches!(
+                event,
+                super::ledger::StoredRoutingTraceEvent::Candidate {
+                    reason: Some(super::ledger::StoredSkipReason::LocalQuotaStop),
+                    ..
+                }
+            )
+        })
+    });
     Ok(RecentRequest {
+        local_quota_stop,
         id: row.get("id")?,
         ts_ms: row.get("ts_ms")?,
         policy_revision_id: row.get("policy_revision_id")?,

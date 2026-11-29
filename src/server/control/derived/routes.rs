@@ -113,6 +113,7 @@ pub(super) fn route_body<L: LearningView>(
             Some(route.id()),
         ),
         "lane_transition": route.lane_transition(),
+        "fallback_on_quota_stop": route.fallback_on_quota_stop(),
         "matched_by": matched_by.iter().map(Referrer::body).collect::<Vec<_>>(),
         "matched_by_counts": {
             "presentations": count(matched_by, "presentation"),

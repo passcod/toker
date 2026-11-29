@@ -448,13 +448,15 @@ fn every_not_replayable_reason_has_words_of_its_own() {
         NotReplayable::FactsNotRecorded,
         NotReplayable::CompactionEvidenceNotRecorded,
         NotReplayable::LaneNotRecorded,
+        NotReplayable::LocalQuotaEvidenceNotReplayable,
     ];
     // Exhaustive, so a reason added without words fails to compile here.
     for reason in reasons {
         match reason {
             NotReplayable::FactsNotRecorded
             | NotReplayable::CompactionEvidenceNotRecorded
-            | NotReplayable::LaneNotRecorded => {}
+            | NotReplayable::LaneNotRecorded
+            | NotReplayable::LocalQuotaEvidenceNotReplayable => {}
         }
     }
     let fallback = super::trace::not_replayable_words("no_such_reason");

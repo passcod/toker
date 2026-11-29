@@ -609,7 +609,7 @@ impl Server {
                     .store
                     .routed_request(request_id)?
                     .ok_or(RoutingControlError::RequestNotFound(request_id))?;
-                if let Some(reason) = NotReplayable::of(row.facts.as_ref()) {
+                if let Some(reason) = row.not_replayable() {
                     return Ok(RoutingPreview {
                         active_revision_id,
                         against_revision_id,
@@ -697,7 +697,7 @@ impl Server {
             diagnostics,
         };
         for row in rows.into_iter().take(REPLAY_ROW_CAP as usize) {
-            let Some(recorded) = row.facts.as_ref().filter(|facts| facts.replayable()) else {
+            let Some(recorded) = row.facts.as_ref().filter(|_| row.replayable()) else {
                 replay.unreplayable += 1;
                 continue;
             };

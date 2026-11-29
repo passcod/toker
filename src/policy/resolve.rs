@@ -244,6 +244,7 @@ pub enum SkipReason {
     SelectorUnresolved,
     HealthCircuitOpen,
     PreflightFallbackDisabled,
+    LocalQuotaStop,
     BilledBoundaryDenied,
     WarmCacheTransitionDenied,
     WarmLaneTransitionDenied,
@@ -266,6 +267,7 @@ impl SkipReason {
             Self::SelectorUnresolved => "selector_unresolved",
             Self::HealthCircuitOpen => "health_circuit_open",
             Self::PreflightFallbackDisabled => "fallback_disabled",
+            Self::LocalQuotaStop => "local_quota_stop",
             Self::BilledBoundaryDenied => "billed_boundary_denied",
             Self::WarmCacheTransitionDenied => "warm_cache_transition_denied",
             Self::WarmLaneTransitionDenied => "warm_lane_transition_denied",
@@ -338,7 +340,7 @@ pub struct AttemptPlan {
     pub safeguards: SafeguardsPlan,
     /// The facts the resolver was given, for the ledger to record.
     pub facts: super::RecordedFacts,
-    continuation: Option<PostSendContinuation>,
+    continuation: Option<RouteContinuation>,
 }
 
 /// What a request's ask for server safeguards came to for one attempt.
@@ -506,13 +508,13 @@ pub fn resolve_first_candidate<L: LearningView>(
         ResolveOptions {
             activation_allows_cache_loss: false,
             traverse_candidates: false,
-            post_send: None,
+            continuation: None,
         },
     )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct PostSendContinuation {
+struct RouteContinuation {
     policy_fingerprint: PolicyFingerprint,
     policy_revision: Option<i64>,
     route_id: RouteId,
@@ -525,6 +527,7 @@ struct PostSendContinuation {
     lane: Option<LaneFacts>,
     route_start_index: usize,
     failed_candidate_index: usize,
+    quota_limited: bool,
     trace: Vec<TraceEvent>,
 }
 
@@ -532,7 +535,7 @@ struct PostSendContinuation {
 struct ResolveOptions {
     activation_allows_cache_loss: bool,
     traverse_candidates: bool,
-    post_send: Option<PostSendContinuation>,
+    continuation: Option<RouteContinuation>,
 }
 
 impl Default for ResolveOptions {
@@ -540,7 +543,7 @@ impl Default for ResolveOptions {
         Self {
             activation_allows_cache_loss: false,
             traverse_candidates: true,
-            post_send: None,
+            continuation: None,
         }
     }
 }
@@ -567,7 +570,7 @@ pub(crate) fn resolve_with_activation_cache_consent<L: LearningView>(
         ResolveOptions {
             activation_allows_cache_loss,
             traverse_candidates: true,
-            post_send: None,
+            continuation: None,
         },
     )
 }
@@ -582,6 +585,32 @@ pub fn resolve_after_failure<L: LearningView>(
     failed: &AttemptPlan,
     failure: FailureClass,
 ) -> Result<Option<AttemptPlan>, ResolveFailure> {
+    continue_route(
+        policy,
+        inventory,
+        learning,
+        availability,
+        circuits,
+        failed,
+        ContinuationTrigger::Upstream(failure),
+    )
+}
+
+pub(crate) enum ContinuationTrigger {
+    Upstream(FailureClass),
+    LocalQuotaStop,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn continue_route<L: LearningView>(
+    policy: &CompiledPolicy,
+    inventory: &OfferInventory,
+    learning: &L,
+    availability: &AvailabilitySnapshot,
+    circuits: &CircuitSnapshot,
+    failed: &AttemptPlan,
+    trigger: ContinuationTrigger,
+) -> Result<Option<AttemptPlan>, ResolveFailure> {
     let Some(continuation) = failed.continuation.as_ref() else {
         return Ok(None);
     };
@@ -593,11 +622,24 @@ pub fn resolve_after_failure<L: LearningView>(
     };
     if continuation.route_fingerprint != *route.fingerprint()
         || continuation.failed_candidate_index >= route.edges().len()
-        || !route.edges()[continuation.failed_candidate_index]
-            .post_send
-            .contains(&failure)
+        || match trigger {
+            ContinuationTrigger::Upstream(failure) => !route.edges()
+                [continuation.failed_candidate_index]
+                .post_send
+                .contains(&failure),
+            ContinuationTrigger::LocalQuotaStop => !route.fallback_on_quota_stop(),
+        }
     {
         return Ok(None);
+    }
+    let mut continuation = continuation.clone();
+    if matches!(trigger, ContinuationTrigger::LocalQuotaStop) {
+        continuation.quota_limited = true;
+        mark_quota_stop(
+            &mut continuation.trace,
+            failed.candidate_id.as_ref(),
+            &failed.effective_model,
+        );
     }
     let selected = SelectedRoute {
         route: Some(route),
@@ -619,7 +661,7 @@ pub fn resolve_after_failure<L: LearningView>(
         ResolveOptions {
             activation_allows_cache_loss: false,
             traverse_candidates: true,
-            post_send: Some(continuation.clone()),
+            continuation: Some(continuation.clone()),
         },
     )?;
     resolved.policy_revision = continuation.policy_revision;
@@ -743,13 +785,13 @@ fn walk_selected<L: LearningView>(
 ) -> Result<AttemptPlan, ResolveFailure> {
     let activation_allows_cache_loss = options.activation_allows_cache_loss;
     let mut trace = initial_trace.unwrap_or_else(|| {
-        options.post_send.as_ref().map_or_else(
+        options.continuation.as_ref().map_or_else(
             || vec![TraceEvent::Lookup(selected.provenance.clone())],
             |next| next.trace.clone(),
         )
     });
     if let Some((binding_id, model, route_id, fingerprint, candidate_id)) = selected.exact {
-        if options.post_send.is_some() {
+        if options.continuation.is_some() {
             return Err(ResolveFailure::MissingRoute);
         }
         let live = availability.get(binding_id);
@@ -796,7 +838,7 @@ fn walk_selected<L: LearningView>(
     }
 
     let route = selected.route.ok_or(ResolveFailure::MissingRoute)?;
-    if options.post_send.as_ref().is_some_and(|next| {
+    if options.continuation.as_ref().is_some_and(|next| {
         next.route_start_index >= route.candidates().len()
             || next.failed_candidate_index < next.route_start_index
             || next.failed_candidate_index >= route.candidates().len()
@@ -816,13 +858,17 @@ fn walk_selected<L: LearningView>(
         })
         .unwrap_or(0);
     let route_start = options
-        .post_send
+        .continuation
         .as_ref()
         .map_or(pinned_start, |next| next.route_start_index);
     let start = options
-        .post_send
+        .continuation
         .as_ref()
         .map_or(route_start, |next| next.failed_candidate_index + 1);
+    let quota_limited = options
+        .continuation
+        .as_ref()
+        .is_some_and(|next| next.quota_limited);
     let mut prior_live = (start > route_start)
         .then(|| route.candidates()[start - 1].binding_id())
         .and_then(|binding| availability.get(binding));
@@ -832,9 +878,23 @@ fn walk_selected<L: LearningView>(
         (start + 1).min(route.candidates().len())
     };
     for (index, candidate) in route.candidates().iter().enumerate().take(end).skip(start) {
+        if quota_limited
+            && !availability
+                .get(candidate.binding_id())
+                .is_some_and(|binding| binding.cost_class == CostClass::Subscription)
+        {
+            trace.push(TraceEvent::Candidate(CandidateEvidence {
+                candidate_id: candidate.id().clone(),
+                crossed_from: None,
+                binding_id: candidate.binding_id().clone(),
+                model: None,
+                result: Err(SkipReason::BilledBoundaryDenied),
+            }));
+            break;
+        }
         if index > route_start {
             let edge = &route.edges()[index - 1];
-            let edge_failure = if index == start && options.post_send.is_some() {
+            let edge_failure = if index == start && options.continuation.is_some() {
                 post_send_edge_denial(edge, prior_live, availability.get(candidate.binding_id()))
             } else {
                 edge_denial(edge, prior_live, availability.get(candidate.binding_id()))
@@ -1014,7 +1074,7 @@ fn walk_selected<L: LearningView>(
             }),
             safeguards: SafeguardsPlan::default(),
             facts: super::RecordedFacts::of(facts),
-            continuation: Some(PostSendContinuation {
+            continuation: Some(RouteContinuation {
                 policy_fingerprint: policy.fingerprint().clone(),
                 policy_revision: None,
                 route_id: route.id().clone(),
@@ -1027,12 +1087,30 @@ fn walk_selected<L: LearningView>(
                 lane: lane.cloned(),
                 route_start_index: route_start,
                 failed_candidate_index: index,
+                quota_limited,
                 trace: trace.clone(),
             }),
             trace,
         });
     }
     Err(route_unavailable(route, &selected.provenance, trace))
+}
+
+pub(crate) fn mark_quota_stop(
+    trace: &mut [TraceEvent],
+    candidate: Option<&CandidateId>,
+    model: &str,
+) {
+    for event in trace.iter_mut().rev() {
+        if let TraceEvent::Candidate(evidence) = event
+            && Some(&evidence.candidate_id) == candidate
+            && evidence.result.is_ok()
+        {
+            evidence.model = Some(model.to_owned());
+            evidence.result = Err(SkipReason::LocalQuotaStop);
+            break;
+        }
+    }
 }
 
 fn route_unavailable(
@@ -2055,6 +2133,7 @@ mod tests {
 
     fn route(first: Candidate, steps: Vec<RouteStep>) -> Route {
         Route {
+            fallback_on_quota_stop: true,
             honours_server_safeguards: false,
             id: id("route"),
             display_name: "route".to_owned(),
@@ -4557,6 +4636,7 @@ mod tests {
         );
         let mut doc = document(route(first, vec![]));
         doc.routes.push(Route {
+            fallback_on_quota_stop: true,
             honours_server_safeguards: false,
             id: id("compact-route"),
             display_name: "compact".to_owned(),

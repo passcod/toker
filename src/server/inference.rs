@@ -1290,6 +1290,7 @@ pub(crate) async fn coordinate_messages(
     attempt: Result<InferenceAttempt, TranslateError>,
     policy_attempt: Option<super::PolicyAttempt>,
     inference: Option<InferenceRequest>,
+    quota_release: Option<crate::ir::Release>,
     input: MessagesAttemptInput,
 ) -> Response {
     let MessagesAttemptInput {
@@ -1372,6 +1373,7 @@ pub(crate) async fn coordinate_messages(
         policy_attempt,
         inference,
         session_id,
+        quota_release,
         client_wants_json,
     )
     .await
@@ -1505,6 +1507,7 @@ async fn coordinate_policy_messages(
     mut policy_attempt: super::PolicyAttempt,
     inference: InferenceRequest,
     session_id: Option<String>,
+    quota_release: Option<crate::ir::Release>,
     client_wants_json: bool,
 ) -> Response {
     loop {
@@ -1538,6 +1541,27 @@ async fn coordinate_policy_messages(
             Err(error) => {
                 tracing::error!(?error, binding_id = %next.plan.binding_id, "policy fallback selected an unavailable Messages binding");
                 return failed.finish(&server).await;
+            }
+        };
+        let quota = super::quota_gate::QuotaCheck {
+            server: &server,
+            headers: &failed.parts.headers,
+            protocol: crate::routing::ProtocolId::AnthropicMessages,
+            session: session_id.as_deref(),
+            frontend: super::frontend_of(&failed.parts.extensions),
+            release: quota_release,
+            started: failed
+                .record
+                .as_ref()
+                .map_or_else(std::time::Instant::now, |ctx| ctx.started),
+            stream: !client_wants_json,
+        };
+        let (target, next) = match quota.select(target, next) {
+            Ok(selection) => selection,
+            Err(response) => {
+                failed.record();
+                failed.cancellation.disarm();
+                return *response;
             }
         };
         let Some(next_provenance) = super::attempt::next_provenance(&failed_provenance, class)
@@ -1624,6 +1648,7 @@ pub(crate) async fn coordinate_chat(
     attempt: InferenceAttempt,
     policy_attempt: super::PolicyAttempt,
     inference: InferenceRequest,
+    quota_release: Option<crate::ir::Release>,
     input: ChatAttemptInput,
 ) -> Response {
     let ChatAttemptInput {
@@ -1681,6 +1706,7 @@ pub(crate) async fn coordinate_chat(
         inference,
         max_tokens,
         session_id,
+        quota_release,
         client_wants_json,
         record_template,
     )
@@ -1868,15 +1894,17 @@ async fn coordinate_policy_chat(
     inference: InferenceRequest,
     max_tokens: Option<Value>,
     session_id: Option<String>,
+    quota_release: Option<crate::ir::Release>,
     client_wants_json: bool,
     record_template: Option<RecordCtx>,
 ) -> Response {
     loop {
         ready.note_sent(&server, &provenance);
-        let failed = match execute_policy_chat_precommit(&server, ready, provenance.clone()).await {
-            Ok(response) => return response,
-            Err(failed) => failed,
-        };
+        let mut failed =
+            match execute_policy_chat_precommit(&server, ready, provenance.clone()).await {
+                Ok(response) => return response,
+                Err(failed) => failed,
+            };
         let failure = failed.failure.clone();
         let Some(class) = failure.class else {
             return failed.finish(&server).await;
@@ -1900,6 +1928,26 @@ async fn coordinate_policy_chat(
             Err(error) => {
                 tracing::error!(?error, binding_id = %next.plan.binding_id, "policy fallback selected an unavailable Chat binding");
                 return failed.finish(&server).await;
+            }
+        };
+        let quota = super::quota_gate::QuotaCheck {
+            server: &server,
+            headers: &failed.parts.headers,
+            protocol: crate::routing::ProtocolId::OpenAiChat,
+            session: session_id.as_deref(),
+            frontend: super::frontend_of(&failed.parts.extensions),
+            release: quota_release,
+            started: record_template
+                .as_ref()
+                .map_or_else(std::time::Instant::now, |ctx| ctx.started),
+            stream: !client_wants_json,
+        };
+        let (target, next) = match quota.select(target, next) {
+            Ok(selection) => selection,
+            Err(response) => {
+                failed.record();
+                failed.cancellation.disarm();
+                return *response;
             }
         };
         let Some(next_provenance) = super::attempt::next_provenance(&provenance, class) else {
