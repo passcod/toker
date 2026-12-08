@@ -42,6 +42,15 @@ Where the target binding declares a semantic unsupported, the translation MUST r
 
 Which semantics a binding can represent is declared by the binding, as [ROUTE](../routing/overview.md#bindings) specifies.
 
+## Images in tool results
+
+Where a tool result carries an image and the target protocol can carry an image in a tool result, the translation MUST send it as an image.
+A translation MUST NOT send an image as the text of its encoding.
+A tool result that carries only text MAY keep the text form it had before.
+
+> [!NOTE]
+> A model reads an encoded image sent as text at about a token per byte, so one screenshot costs a hundred thousand input tokens rather than a few thousand.
+
 ## Opaque replay
 
 A translation MUST replay a provider's own input items, tool kinds and response items opaquely through the canonical request, without interpreting their contents.
