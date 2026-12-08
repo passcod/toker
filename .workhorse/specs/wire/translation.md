@@ -51,6 +51,13 @@ A tool result that carries only text MAY keep the text form it had before.
 > [!NOTE]
 > A model reads an encoded image sent as text at about a token per byte, so one screenshot costs a hundred thousand input tokens rather than a few thousand.
 
+## Attached documents
+
+A document is a file the client attached to a user message, such as a PDF or a text file.
+Where the target protocol can carry a file, the translation MUST send a document as a file, named by the document's title where it has one.
+A document's context MUST cross as text beside the file, since it is content the client meant the model to read.
+Where the target protocol cannot carry a file, the translation MUST refuse the request rather than send it without the document.
+
 ## Opaque replay
 
 A translation MUST replay a provider's own input items, tool kinds and response items opaquely through the canonical request, without interpreting their contents.
