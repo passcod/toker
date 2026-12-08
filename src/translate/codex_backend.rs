@@ -80,7 +80,7 @@ use serde_json::{Value, json};
 use crate::ir::canonical::{
     CanonBlock, CanonError, CanonErrorKind, CanonEvent, CanonMessage, CanonRole, CanonStopReason,
     CanonSystemPart, CanonTool, CanonToolCall, CanonToolChoice, CanonTurn, CanonicalExtension,
-    CanonicalRequest, CanonicalUsage, ThinkingSpec,
+    CanonicalRequest, CanonicalUsage, ThinkingSpec, ToolResultContent,
 };
 use crate::providers::codex::{
     Item, ResponseError, ResponseEvent, ResponsesRequest, Tool, TurnCapture, Usage,
@@ -436,8 +436,7 @@ fn input_of(
                             content,
                         } => {
                             items.extend(flush(&mut parts, role));
-                            let mut item =
-                                Item::function_call_output(tool_use_id, &content.output_text());
+                            let mut item = function_call_output(tool_use_id, content, report);
                             replay_block_extensions(&mut item.0, block, report);
                             items.push(item);
                         }
@@ -516,6 +515,47 @@ fn report_unrepresentable_or_incompatible(
     } else {
         report_incompatible(extension, report);
     }
+}
+
+/// A tool result as a `function_call_output` item. Text alone keeps the
+/// output-string form, so the bytes a conversation already sent stay
+/// put; a result carrying an image becomes the structured output array,
+/// because an image in the string form is base64 the model reads as
+/// text (spec: WTRANS#images-in-tool-results).
+fn function_call_output(
+    call_id: &str,
+    content: &ToolResultContent,
+    report: &mut TranslationReport,
+) -> Item {
+    let ToolResultContent::Blocks(blocks) = content else {
+        return Item::function_call_output(call_id, &content.output_text());
+    };
+    if !content.has_image() {
+        return Item::function_call_output(call_id, &content.output_text());
+    }
+    let output: Vec<Value> = blocks
+        .iter()
+        .map(|block| {
+            let mut part = match block.semantic() {
+                CanonBlock::Text(text) => text_part(text, false),
+                CanonBlock::Image { url } => json!({"type": "input_image", "image_url": url}),
+                // No structured form here: its JSON as text, as the
+                // string form would have carried it.
+                other => text_part(
+                    &serde_json::to_string(&other.wire_value())
+                        .expect("wire values always serialise"),
+                    false,
+                ),
+            };
+            replay_block_extensions(&mut part, block, report);
+            part
+        })
+        .collect();
+    Item(json!({
+        "type": "function_call_output",
+        "call_id": call_id,
+        "output": output,
+    }))
 }
 
 fn replay_block_extensions(value: &mut Value, block: &CanonBlock, report: &mut TranslationReport) {
@@ -1587,6 +1627,35 @@ mod tests {
         assert_eq!(
             item_of(&request, 0),
             json!({"type": "function_call_output", "call_id": "t1", "output": ""})
+        );
+    }
+
+    /// An Anthropic tool result carrying an image reaches codex as the
+    /// structured output array, the image as an `input_image`, never as
+    /// base64 inside the output string (spec: WTRANS#images-in-tool-results).
+    #[test]
+    fn a_tool_result_image_from_anthropic_renders_as_structured_output() {
+        let body = json!({
+            "model": "m",
+            "max_tokens": 16,
+            "messages": [{"role": "user", "content": [{
+                "type": "tool_result",
+                "tool_use_id": "t1",
+                "content": [
+                    {"type": "text", "text": "the screenshot"},
+                    {"type": "image", "source": {"type": "base64",
+                        "data": "aVBONyU=", "media_type": "image/png"}},
+                ],
+            }]}],
+        });
+        let canonical = crate::translate::from_anthropic(&body).expect("parses");
+        let request = codex_from_canonical(&canonical, MODEL, KEY).expect("renders");
+        assert_eq!(
+            item_of(&request, 0),
+            json!({"type": "function_call_output", "call_id": "t1", "output": [
+                {"type": "input_text", "text": "the screenshot"},
+                {"type": "input_image", "image_url": "data:image/png;base64,aVBONyU="},
+            ]})
         );
     }
 

@@ -79,7 +79,8 @@
 //! | `tool_choice {type:"any"}` | `tool_choice:"required"` (the Responses equivalent) |
 //! | `tool_choice {type:"tool"}` or an unknown type | reported — no faithful string form on this wire |
 //! | `tool_result.content` string | `function_call_output.output` text |
-//! | `tool_result.content` block array | `function_call_output.output` as the JSON of the Anthropic array (its lossless cross-protocol string form) |
+//! | `tool_result.content` text-only block array | `function_call_output.output` as the JSON of the Anthropic array (its lossless cross-protocol string form) |
+//! | `tool_result.content` block array with an image | `function_call_output.output` as an array of `input_text`/`input_image` items; any other block rides as an `input_text` of its JSON |
 //!
 //! Native Responses input also permits `function_call_output.output` to be an
 //! array of structured content items. The Responses frontend extracts portable
