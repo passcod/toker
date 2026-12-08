@@ -1147,6 +1147,41 @@ mod tests {
         assert_eq!(rendered["messages"][0]["content"], json!([image, url]));
     }
 
+    /// A tool's image result goes out as a typed image block, never as
+    /// the JSON of its block array in a string: the model reads a
+    /// string's base64 as text, at about a token per byte. The source
+    /// keys arrive in the client's order and leave in ours.
+    #[test]
+    fn a_tool_result_image_goes_out_typed() {
+        let body = json!({
+            "model": "m",
+            "max_tokens": 16,
+            "messages": [{"role": "user", "content": [{
+                "type": "tool_result",
+                "tool_use_id": "t1",
+                "content": [
+                    {"type": "text", "text": "the screenshot",
+                     "cache_control": {"type": "ephemeral"}},
+                    {"type": "image", "source": {"type": "base64",
+                        "data": "aVBONyU=", "media_type": "image/png"}},
+                ],
+            }]}],
+        });
+        let canonical = from_anthropic(&body).expect("parses");
+        let rendered = render_anthropic(&canonical, DialectId::AnthropicMessages)
+            .expect("renders")
+            .value;
+        assert_eq!(
+            rendered["messages"][0]["content"][0]["content"],
+            json!([
+                {"type": "text", "text": "the screenshot",
+                 "cache_control": {"type": "ephemeral"}},
+                {"type": "image", "source": {"type": "base64",
+                    "media_type": "image/png", "data": "aVBONyU="}},
+            ])
+        );
+    }
+
     #[test]
     fn the_tool_use_fixture_interprets_complete_arguments_and_usage() {
         let events = fixture_events(include_str!(

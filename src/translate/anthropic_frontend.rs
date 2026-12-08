@@ -761,15 +761,20 @@ fn tool_result_content_of(
 }
 
 /// A tool_result's block-array content: the typed path when it is
-/// byte-exact, the raw-JSON string otherwise. The parse is lenient —
-/// nothing here can fail the translation, because no array shape
-/// ever did.
+/// byte-exact or carries an image, the raw-JSON string otherwise. The
+/// parse is lenient — nothing here can fail the translation, because
+/// no array shape ever did.
+///
+/// An image never takes the string fallback: every backend sends one
+/// typed, and the string form put the base64 in front of the model as
+/// text, costing about a token per byte (a screenshot read through a
+/// tool once cost over a hundred thousand input tokens).
 fn tool_result_blocks_of(blocks: &[Value]) -> ToolResultContent {
     let raw = serde_json::to_string(blocks).expect("a parsed Value always serialises");
     match blocks.iter().map(lenient_block_of).collect() {
         Some(blocks) => {
             let typed = ToolResultContent::Blocks(blocks);
-            if typed.output_text() == raw {
+            if typed.has_image() || typed.output_text() == raw {
                 typed
             } else {
                 ToolResultContent::String(raw)
@@ -782,9 +787,8 @@ fn tool_result_blocks_of(blocks: &[Value]) -> ToolResultContent {
 /// One block of a tool_result's content array, leniently: `None`
 /// when the block is not a shape the typed path models — the guard
 /// in [`tool_result_blocks_of`] then keeps the raw bytes instead.
-/// (Images parse to their normalised URL form, which the guard will
-/// reject for base64 sources — the raw anthropic source shape is
-/// what the output string must reproduce.)
+/// (Images parse to their normalised URL form; the guard admits them
+/// without the byte comparison.)
 fn lenient_block_of(block: &Value) -> Option<CanonBlock> {
     let kind = block.get("type").and_then(Value::as_str)?;
     let (semantic, fields): (CanonBlock, &[&str]) = match kind {
@@ -1952,21 +1956,20 @@ mod tests {
                 content: ToolResultContent::String("[{\"type\":\"banana\"}]".to_owned()),
             }
         );
-        // A base64 image inside keeps its raw anthropic shape (the
-        // typed path normalises to a data: URL, which is not the
-        // source bytes).
+        // A base64 image inside stays typed, whatever its source's key
+        // order: sent as the string form, the model reads the base64 as
+        // text.
         let image = from_anthropic(&body(json!([{"type": "image",
-                         "source": {"type": "base64", "media_type": "image/png",
-                                    "data": "aVBONyU="}}])))
+                         "source": {"type": "base64", "data": "aVBONyU=",
+                                    "media_type": "image/png"}}])))
         .expect("parses");
         assert_eq!(
             image.messages[0].blocks[0],
             CanonBlock::ToolResult {
                 tool_use_id: "t1".to_owned(),
-                content: ToolResultContent::String(
-                    "[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"aVBONyU=\"}}]"
-                        .to_owned(),
-                ),
+                content: ToolResultContent::Blocks(vec![CanonBlock::Image {
+                    url: "data:image/png;base64,aVBONyU=".to_owned(),
+                }]),
             }
         );
         // Absent content is the empty output.

@@ -404,14 +404,23 @@ pub enum ToolResultContent {
     /// cannot reproduce byte-identically (extra fields, unknown
     /// kinds; the only lossless form those have).
     String(String),
-    /// A block array the typed path reproduces exactly — engaged
-    /// only when [`CanonBlock::wire_value`] round-trips the source
-    /// bytes, so a backend's string form of it is byte-identical to
-    /// the source array's.
+    /// A block array the typed path models: one whose string form
+    /// round-trips the source bytes, or one carrying an image, which
+    /// no backend sends as a string.
     Blocks(Vec<CanonBlock>),
 }
 
 impl ToolResultContent {
+    /// Whether the content carries an image block.
+    pub fn has_image(&self) -> bool {
+        match self {
+            ToolResultContent::String(_) => false,
+            ToolResultContent::Blocks(blocks) => blocks
+                .iter()
+                .any(|block| matches!(block.semantic(), CanonBlock::Image { .. })),
+        }
+    }
+
     /// The output-string form: the text, or the JSON of the blocks'
     /// wire values (the wire's own content-item array has no string
     /// form; this is the lossless one).
