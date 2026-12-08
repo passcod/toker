@@ -135,6 +135,7 @@ Toker MUST carry provider extensions across the canonical boundary opaquely, in 
 | where it sits | direction |
 | --- | --- |
 | an unmodelled field of a request or of a node within it | request |
+| a content block of a kind Toker does not model, in a request message | request |
 | an unmodelled field of a complete response or of a node within it | response |
 | an unmodelled field of a stream event Toker models | response |
 | a content block of a kind Toker does not model | response |
@@ -145,6 +146,7 @@ A stream event's extensions MUST keep their order relative to the events around 
 
 A renderer MUST replay an extension in its original position where the extension's dialect shares a replay domain with the renderer's.
 A renderer MUST omit an extension from any other dialect and report the omission as a translation loss, naming its wire position and reason without its contents.
+A renderer that cannot replay a request content block MUST refuse the request rather than omit the block, because the block carries content the client sent, such as an attached document.
 
 The `anthropic_messages` and `openrouter_messages` dialects share one replay domain.
 Every other dialect is a replay domain of its own.
