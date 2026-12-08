@@ -240,6 +240,7 @@ fn block_value(
         }
         CanonBlock::Text(text) => json!({"type": "text", "text": text}),
         CanonBlock::Image { url } => json!({"type": "image", "source": image_source(url)}),
+        CanonBlock::Document { .. } => block.wire_value(),
         CanonBlock::ToolUse { id, name, input } => {
             json!({"type": "tool_use", "id": id, "name": name, "input": input})
         }
@@ -1062,6 +1063,7 @@ pub fn canonical_turn_from_messages(
                     .expect("a parsed tool input always serialises"),
             }),
             CanonBlock::Image { .. }
+            | CanonBlock::Document { .. }
             | CanonBlock::ToolResult { .. }
             | CanonBlock::RedactedThinking { .. }
             | CanonBlock::Opaque(_) => {}

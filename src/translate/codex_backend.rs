@@ -75,12 +75,14 @@
 
 use std::collections::HashSet;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 
 use crate::ir::canonical::{
     CanonBlock, CanonError, CanonErrorKind, CanonEvent, CanonMessage, CanonRole, CanonStopReason,
     CanonSystemPart, CanonTool, CanonToolCall, CanonToolChoice, CanonTurn, CanonicalExtension,
-    CanonicalRequest, CanonicalUsage, ThinkingSpec, ToolResultContent,
+    CanonicalRequest, CanonicalUsage, DocumentSource, ThinkingSpec, ToolResultContent,
 };
 use crate::providers::codex::{
     Item, ResponseError, ResponseEvent, ResponsesRequest, Tool, TurnCapture, Usage,
@@ -437,6 +439,19 @@ fn input_of(
                             replay_block_extensions(&mut part, block, report);
                             parts.push(part);
                         }
+                        // spec: WTRANS#attached-documents
+                        CanonBlock::Document {
+                            source,
+                            title,
+                            context,
+                        } => {
+                            let mut part = input_file(source, title.as_deref());
+                            replay_block_extensions(&mut part, block, report);
+                            parts.push(part);
+                            if let Some(context) = context {
+                                parts.push(text_part(context, role == "assistant"));
+                            }
+                        }
                         CanonBlock::ToolUse { id, name, input } => {
                             let arguments = serde_json::to_string(input)
                                 .expect("a parsed Value always serialises");
@@ -593,6 +608,37 @@ fn replay_block_extensions(value: &mut Value, block: &CanonBlock, report: &mut T
 
 /// The most recent user message item, mutably — the merge target for a
 /// mid-conversation system message (the preceding-user rule).
+/// An attached document as a Responses `input_file` part. Inline
+/// contents travel as a base64 `data:` URL; the filename falls back to
+/// one whose extension matches the media type, since a file without a
+/// name has no type for the provider to go by.
+fn input_file(source: &DocumentSource, title: Option<&str>) -> Value {
+    let (media_type, data) = match source {
+        DocumentSource::Url(url) => {
+            let mut part = json!({"type": "input_file", "file_url": url});
+            if let Some(title) = title {
+                part["filename"] = json!(title);
+            }
+            return part;
+        }
+        DocumentSource::Text { media_type, data } => (media_type, STANDARD.encode(data)),
+        DocumentSource::Base64 { media_type, data } => (media_type, data.clone()),
+    };
+    let filename = title.map_or_else(
+        || match media_type.as_str() {
+            "application/pdf" => "document.pdf".to_owned(),
+            "text/plain" => "document.txt".to_owned(),
+            _ => "document".to_owned(),
+        },
+        str::to_owned,
+    );
+    json!({
+        "type": "input_file",
+        "filename": filename,
+        "file_data": format!("data:{media_type};base64,{data}"),
+    })
+}
+
 fn last_user_item_mut(items: &mut [Item]) -> Option<&mut Item> {
     items.iter_mut().rev().find(|item| {
         item.0.get("type").and_then(Value::as_str) == Some("message")

@@ -461,6 +461,7 @@ fn unsupported(block: &CanonBlock) -> TranslateError {
     let kind = match block {
         CanonBlock::Text(_) => "text",
         CanonBlock::Image { .. } => "image",
+        CanonBlock::Document { .. } => "document",
         CanonBlock::ToolUse { .. } => "tool_use",
         CanonBlock::ToolResult { .. } => "tool_result",
         CanonBlock::Thinking { .. } => "thinking",

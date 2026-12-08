@@ -76,7 +76,8 @@ use serde_json::{Map, Value, json};
 use crate::ir::canonical::{
     CanonBlock, CanonError, CanonErrorKind, CanonEvent, CanonMessage, CanonRole, CanonStopReason,
     CanonSystemPart, CanonTool, CanonToolChoice, CanonTurn, CanonicalExtension, CanonicalRequest,
-    CanonicalUsage, ProviderBlockPhase, SamplingSpec, ThinkingSpec, ToolResultContent,
+    CanonicalUsage, DocumentSource, ProviderBlockPhase, SamplingSpec, ThinkingSpec,
+    ToolResultContent,
 };
 use crate::observe::sse::SseEvent;
 use crate::routing::DialectId;
@@ -236,8 +237,8 @@ fn message_extensions(message: &Value) -> Vec<CanonicalExtension> {
 }
 
 /// One message's block array → the canonical blocks, in order. The
-/// position table: `text` in either dialogue role; `image` and
-/// `tool_result` in user messages; `tool_use`, `thinking`, and
+/// position table: `text` in either dialogue role; `image`,
+/// `document` and `tool_result` in user messages; `tool_use`, `thinking`, and
 /// `redacted_thinking` in assistant messages. A kind this table has
 /// never heard of is carried whole as [`CanonBlock::Opaque`]; a known
 /// kind in the wrong position is [`TranslateError::UnsupportedBlock`]:
@@ -281,6 +282,15 @@ pub(crate) fn content_blocks_of(
                     None,
                 ));
             }
+            (CanonRole::User, "document") => out.push(match document_of(block, &at)? {
+                Some(document) => annotated_block(
+                    block,
+                    document,
+                    &["type", "source", "title", "context"],
+                    None,
+                ),
+                None => opaque_block(block),
+            }),
             (CanonRole::User, "tool_result") => {
                 let tool_use_id = block
                     .get("tool_use_id")
@@ -364,13 +374,7 @@ pub(crate) fn content_blocks_of(
             // block an attached file arrives as, crosses whole: an
             // Anthropic route replays it, and any other renderer refuses
             // the request rather than lose what the client sent.
-            (_, other) if !MODELLED_BLOCKS.contains(&other) => {
-                out.push(CanonBlock::Opaque(CanonicalExtension::new(
-                    DialectId::AnthropicMessages,
-                    "$.messages[].content[]",
-                    block.clone(),
-                )));
-            }
+            (_, other) if !MODELLED_BLOCKS.contains(&other) => out.push(opaque_block(block)),
             (_, other) => {
                 return Err(TranslateError::UnsupportedBlock {
                     kind: other.to_owned(),
@@ -385,11 +389,68 @@ pub(crate) fn content_blocks_of(
 const MODELLED_BLOCKS: &[&str] = &[
     "text",
     "image",
+    "document",
     "tool_result",
     "tool_use",
     "thinking",
     "redacted_thinking",
 ];
+
+fn opaque_block(block: &Value) -> CanonBlock {
+    CanonBlock::Opaque(CanonicalExtension::new(
+        DialectId::AnthropicMessages,
+        "$.messages[].content[]",
+        block.clone(),
+    ))
+}
+
+/// A `document` block's semantic parse, or `None` for a source kind the
+/// canonical does not model (a Files API id, nested content), which
+/// then crosses whole.
+fn document_of(
+    block: &Value,
+    at: &dyn Fn(&str) -> String,
+) -> Result<Option<CanonBlock>, TranslateError> {
+    let source = block
+        .get("source")
+        .filter(|source| source.is_object())
+        .ok_or_else(|| TranslateError::Malformed {
+            reason: at("document has no source object"),
+        })?;
+    let field = |name: &str| {
+        source
+            .get(name)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| TranslateError::Malformed {
+                reason: at(&format!("document source has no {name}")),
+            })
+    };
+    let source = match source.get("type").and_then(Value::as_str) {
+        Some("text") => DocumentSource::Text {
+            media_type: field("media_type")?,
+            data: field("data")?,
+        },
+        Some("base64") => DocumentSource::Base64 {
+            media_type: field("media_type")?,
+            data: field("data")?,
+        },
+        Some("url") => DocumentSource::Url(field("url")?),
+        _ => return Ok(None),
+    };
+    let text = |name: &str| match block.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(TranslateError::Malformed {
+            reason: at(&format!("document {name} is not a string")),
+        }),
+    };
+    Ok(Some(CanonBlock::Document {
+        source,
+        title: text("title")?,
+        context: text("context")?,
+    }))
+}
 
 fn annotated_block(
     source: &Value,
@@ -2008,6 +2069,34 @@ mod tests {
             from_anthropic(&body(json!(5))),
             Err(TranslateError::Malformed { .. })
         ));
+    }
+
+    #[test]
+    fn documents_parse_and_unmodelled_sources_cross_whole() {
+        let text = json!({"type": "document", "title": "notes.md",
+                          "source": {"type": "text", "media_type": "text/plain", "data": "Hi"},
+                          "citations": {"enabled": true}});
+        let file = json!({"type": "document", "source": {"type": "file", "file_id": "f"}});
+        let canonical = from_anthropic(&json!({
+            "model": "m",
+            "messages": [{"role": "user", "content": [text, file]}],
+        }))
+        .unwrap();
+        let blocks = &canonical.messages[0].blocks;
+        assert_eq!(
+            blocks[0].semantic(),
+            &CanonBlock::Document {
+                source: crate::ir::canonical::DocumentSource::Text {
+                    media_type: "text/plain".to_owned(),
+                    data: "Hi".to_owned()
+                },
+                title: Some("notes.md".to_owned()),
+                context: None,
+            }
+        );
+        assert_eq!(blocks[0].wire_value(), text);
+        assert!(matches!(blocks[1], CanonBlock::Opaque(_)));
+        assert_eq!(blocks[1].wire_value(), file);
     }
 
     #[test]

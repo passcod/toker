@@ -271,6 +271,13 @@ pub enum CanonBlock {
     /// source is already its `data:<media_type>;base64,<data>` URL, a
     /// url source is the wire URL verbatim.
     Image { url: String },
+    /// A file the client attached to a user message. Its `context` is
+    /// text the client meant the model to read alongside it.
+    Document {
+        source: DocumentSource,
+        title: Option<String>,
+        context: Option<String>,
+    },
     /// The assistant called a tool. `input` is the raw JSON object
     /// (key order and number literals preserved by the Value IR).
     ToolUse {
@@ -349,6 +356,32 @@ impl CanonBlock {
             CanonBlock::Image { url } => {
                 json!({"type": "image", "source": {"type": "url", "url": url}})
             }
+            CanonBlock::Document {
+                source,
+                title,
+                context,
+            } => {
+                let source = match source {
+                    DocumentSource::Text { media_type, data } => {
+                        json!({"type": "text", "media_type": media_type, "data": data})
+                    }
+                    DocumentSource::Base64 { media_type, data } => {
+                        json!({"type": "base64", "media_type": media_type, "data": data})
+                    }
+                    DocumentSource::Url(url) => json!({"type": "url", "url": url}),
+                };
+                let mut value = json!({"type": "document", "source": source});
+                let object = value
+                    .as_object_mut()
+                    .expect("a built document block is an object");
+                if let Some(title) = title {
+                    object.insert("title".to_owned(), json!(title));
+                }
+                if let Some(context) = context {
+                    object.insert("context".to_owned(), json!(context));
+                }
+                value
+            }
             CanonBlock::ToolUse { id, name, input } => {
                 json!({"type": "tool_use", "id": id, "name": name, "input": input})
             }
@@ -394,6 +427,18 @@ impl CanonBlock {
             CanonBlock::Opaque(extension) => extension.value().clone(),
         }
     }
+}
+
+/// Where an attached document's contents are. A source kind outside
+/// these crosses as [`CanonBlock::Opaque`] instead.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DocumentSource {
+    /// The contents themselves, as text.
+    Text { media_type: String, data: String },
+    /// The contents, base64-encoded.
+    Base64 { media_type: String, data: String },
+    /// A URL the provider fetches the contents from.
+    Url(String),
 }
 
 /// A tool result's content: the wire's two shapes.

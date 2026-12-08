@@ -236,6 +236,33 @@ mod tests {
     }
 
     #[test]
+    fn attached_documents_cross_as_files() {
+        // spec: WTRANS#attached-documents
+        let body = json!({
+            "model": "claude-opus-5",
+            "messages": [{"role": "user", "content": [
+                {"type": "document", "title": "notes.md", "context": "from the card",
+                 "source": {"type": "text", "media_type": "text/plain", "data": "# Hi"}},
+                {"type": "document",
+                 "source": {"type": "base64", "media_type": "application/pdf", "data": "JVBERi0="}},
+                {"type": "document", "source": {"type": "url", "url": "https://x.test/a.pdf"}},
+            ]}],
+        });
+        let request = to_codex(&body, MODEL, KEY).expect("translates");
+        assert_eq!(
+            item_of(&request, 0)["content"],
+            json!([
+                {"type": "input_file", "filename": "notes.md",
+                 "file_data": "data:text/plain;base64,IyBIaQ=="},
+                {"type": "input_text", "text": "from the card"},
+                {"type": "input_file", "filename": "document.pdf",
+                 "file_data": "data:application/pdf;base64,JVBERi0="},
+                {"type": "input_file", "file_url": "https://x.test/a.pdf"},
+            ])
+        );
+    }
+
+    #[test]
     fn a_block_codex_cannot_carry_refuses_the_request() {
         // spec: WCANON#provider-extensions — sending the turn without
         // the block would hide content the client sent from the model.

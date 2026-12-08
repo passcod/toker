@@ -1395,6 +1395,7 @@ pub(crate) fn required_capabilities(request: &CanonicalRequest) -> crate::policy
             CanonBlock::Text(_)
             | CanonBlock::Thinking { .. }
             | CanonBlock::RedactedThinking { .. }
+            | CanonBlock::Document { .. }
             | CanonBlock::Opaque(_) => (false, false),
         }
     }

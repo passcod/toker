@@ -950,6 +950,7 @@ fn output_of_block(block: &CanonBlock, index: usize) -> Option<Value> {
                 .expect("tool input serialises"), "status": "completed",
         })),
         CanonBlock::Image { .. }
+        | CanonBlock::Document { .. }
         | CanonBlock::ToolResult { .. }
         | CanonBlock::Annotated { .. }
         | CanonBlock::Opaque(_) => None,
