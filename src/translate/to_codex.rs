@@ -236,6 +236,25 @@ mod tests {
     }
 
     #[test]
+    fn a_block_codex_cannot_carry_refuses_the_request() {
+        // spec: WCANON#provider-extensions — sending the turn without
+        // the block would hide content the client sent from the model.
+        let body = json!({
+            "model": "claude-opus-5",
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": "see attached"},
+                {"type": "future_block", "data": "x"},
+            ]}],
+        });
+        assert_eq!(
+            to_codex(&body, MODEL, KEY),
+            Err(super::TranslateError::UnsupportedBlock {
+                kind: "future_block".to_owned()
+            })
+        );
+    }
+
+    #[test]
     fn the_model_and_cache_key_are_caller_params_not_body_facts() {
         let body = json!({
             "model": "claude-opus-5",

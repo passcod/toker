@@ -421,3 +421,21 @@ pub enum TranslateError {
     #[error("malformed request: {reason}")]
     Malformed { reason: String },
 }
+
+impl TranslateError {
+    /// A content block carried whole across the canonical that this
+    /// renderer cannot replay, named by its own wire `type`.
+    // spec: WCANON#provider-extensions
+    pub(crate) fn unreplayable_block(
+        extension: &crate::ir::canonical::CanonicalExtension,
+    ) -> TranslateError {
+        TranslateError::UnsupportedBlock {
+            kind: extension
+                .value()
+                .get("type")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("provider_block")
+                .to_owned(),
+        }
+    }
+}

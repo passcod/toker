@@ -124,6 +124,20 @@ pub fn render_codex(
         .ok_or_else(|| TranslateError::Malformed {
             reason: "canonical request has no model".to_owned(),
         })?;
+    // spec: WCANON#provider-extensions
+    // No request content block from another dialect replays on this
+    // wire, so one the client sent is refused rather than dropped.
+    if let Some(extension) = canonical
+        .messages
+        .iter()
+        .flat_map(|message| &message.blocks)
+        .find_map(|block| match block.semantic() {
+            CanonBlock::Opaque(extension) => Some(extension),
+            _ => None,
+        })
+    {
+        return Err(TranslateError::unreplayable_block(extension));
+    }
     let mut request = ResponsesRequest::new(model, prompt_cache_key);
     let mut report = loss_report(canonical);
     let (input, leading_system) = input_of(canonical, &mut report);

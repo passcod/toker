@@ -1347,6 +1347,40 @@ async fn bare_models_go_to_the_configured_default_backend() {
     assert_eq!(row.cost_kind, Some(CostKind::Estimated));
 }
 
+/// An attached file arrives as a `document` block; it must reach an
+/// Anthropic upstream as the client sent it, not fail before routing.
+#[tokio::test]
+async fn an_attached_document_reaches_an_anthropic_upstream() {
+    let (mock, upstream) = spawn_mock().await;
+    let (addr, _store) = spawn_toker(test_config(
+        upstream,
+        Some("sk-ant-literal-test".to_owned()),
+        "anthropic_api",
+    ))
+    .await;
+
+    let document = json!({
+        "type": "document",
+        "source": {"type": "text", "media_type": "text/plain", "data": "# Notes\n\nHello"},
+        "title": "notes.md",
+        "cache_control": {"type": "ephemeral"},
+    });
+    let body = serde_json::to_vec(&json!({
+        "model": "claude-sonnet-5",
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "Summarise the attachment."},
+            document,
+        ]}],
+    }))
+    .unwrap();
+    let response = post_messages(addr, "/v1/messages", &[], &body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let captured = mock.captured();
+    let sent: Value = serde_json::from_slice(&captured[0].body).unwrap();
+    assert_eq!(sent["messages"][0]["content"][1], document);
+}
+
 #[tokio::test]
 async fn the_generic_anthropic_prefix_routes_to_the_default_and_strips() {
     let (mock, upstream) = spawn_mock().await;

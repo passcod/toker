@@ -238,10 +238,10 @@ fn message_extensions(message: &Value) -> Vec<CanonicalExtension> {
 /// One message's block array → the canonical blocks, in order. The
 /// position table: `text` in either dialogue role; `image` and
 /// `tool_result` in user messages; `tool_use`, `thinking`, and
-/// `redacted_thinking` in assistant messages. Anything else — a kind
-/// this table has never heard of, or a known kind in the wrong
-/// position — is [`TranslateError::UnsupportedBlock`]: content is
-/// never silently dropped, and the CALLER decides policy.
+/// `redacted_thinking` in assistant messages. A kind this table has
+/// never heard of is carried whole as [`CanonBlock::Opaque`]; a known
+/// kind in the wrong position is [`TranslateError::UnsupportedBlock`]:
+/// content is never silently dropped, and the CALLER decides policy.
 pub(crate) fn content_blocks_of(
     role: CanonRole,
     blocks: &[Value],
@@ -359,6 +359,18 @@ pub(crate) fn content_blocks_of(
                 &["type", "data"],
                 None,
             )),
+            // spec: WCANON#provider-extensions
+            // A kind this table has never heard of, such as the `document`
+            // block an attached file arrives as, crosses whole: an
+            // Anthropic route replays it, and any other renderer refuses
+            // the request rather than lose what the client sent.
+            (_, other) if !MODELLED_BLOCKS.contains(&other) => {
+                out.push(CanonBlock::Opaque(CanonicalExtension::new(
+                    DialectId::AnthropicMessages,
+                    "$.messages[].content[]",
+                    block.clone(),
+                )));
+            }
             (_, other) => {
                 return Err(TranslateError::UnsupportedBlock {
                     kind: other.to_owned(),
@@ -368,6 +380,16 @@ pub(crate) fn content_blocks_of(
     }
     Ok(out)
 }
+
+/// The block kinds [`content_blocks_of`] parses, in whichever role.
+const MODELLED_BLOCKS: &[&str] = &[
+    "text",
+    "image",
+    "tool_result",
+    "tool_use",
+    "thinking",
+    "redacted_thinking",
+];
 
 fn annotated_block(
     source: &Value,
@@ -1989,20 +2011,30 @@ mod tests {
     }
 
     #[test]
-    fn unknown_and_misplaced_blocks_fail_with_the_typed_error() {
-        // Unknown kind, in either role.
-        let unknown = json!({
+    fn unknown_block_kinds_cross_whole() {
+        // An attached file arrives as a block kind the table does not
+        // model; it must reach an Anthropic upstream unchanged.
+        let block = json!({"type": "future_block", "source": {"type": "file", "file_id": "f"},
+                           "title": "notes.md"});
+        let canonical = from_anthropic(&json!({
             "model": "m",
             "messages": [{"role": "user", "content": [
-                {"type": "document", "source": {"type": "url"}},
+                {"type": "text", "text": "see attached"},
+                block,
             ]}],
-        });
-        assert_eq!(
-            from_anthropic(&unknown),
-            Err(TranslateError::UnsupportedBlock {
-                kind: "document".to_owned()
-            })
-        );
+        }))
+        .unwrap();
+        let blocks = &canonical.messages[0].blocks;
+        assert_eq!(blocks.len(), 2);
+        let CanonBlock::Opaque(extension) = &blocks[1] else {
+            panic!("expected an opaque block, got {:?}", blocks[1]);
+        };
+        assert_eq!(extension.value(), &block);
+        assert_eq!(blocks[1].wire_value(), block);
+    }
+
+    #[test]
+    fn unknown_and_misplaced_blocks_fail_with_the_typed_error() {
         // Known kinds, wrong role.
         let tool_use_in_user = json!({
             "model": "m",
