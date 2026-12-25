@@ -40,6 +40,13 @@ pub(crate) type Released = HashMap<String, Release>;
 /// The label for rows grouped without a session id (NULL `session_id`).
 pub(crate) const NO_SESSION: &str = "-";
 
+/// How long a lane must have been silent before a shorter, compacted
+/// conversation on another lane counts as having replaced it. A lane
+/// also goes silent while its side tasks run, and those can carry the
+/// compaction marker too. Replayed over the real log, nearly half of
+/// the lanes set aside without this wait went on to resume.
+const SUPERSEDED_AFTER_MS: i64 = 5 * 60_000;
+
 /// One child role's accounting within a display session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ChildRoleAgg {
@@ -112,6 +119,8 @@ pub(crate) struct Snapshot {
 /// latest row holds the largest prompt, ties going to the more recent
 /// lane. By size, not request count: a utility lane can match the main
 /// agent's request count while holding a twentieth of its context.
+/// A lane a compaction left behind is passed over (see
+/// [`LaneAgg::superseded_by`]), however large it was.
 /// Requests, output, and the dim `↑` stay session-wide.
 ///
 /// Reading the session's latest row instead, of whatever lane, was the
@@ -727,6 +736,13 @@ pub(crate) fn aggregate_in_flight(
             session.output_total = Some(session.output_total.unwrap_or(0) + output);
         }
         session.forced_any |= row.forced_to.is_some();
+        if raw_session != NO_SESSION {
+            for ((session, tools), lane) in &mut lanes[slot] {
+                if *session == raw_session && *tools != row.tools_hash {
+                    lane.superseded |= lane.superseded_by(row);
+                }
+            }
+        }
         lanes[slot]
             .entry((raw_session, row.tools_hash.clone()))
             .or_default()
@@ -858,8 +874,10 @@ pub(crate) fn aggregate_in_flight(
             .into_iter()
             .filter(|((raw_session, _), _)| !has_parent_lane || raw_session == &session.session)
             .max_by(|(a_key, a), (b_key, b)| {
-                a.held
-                    .cmp(&b.held)
+                // spec: UTUI#sessions
+                b.superseded
+                    .cmp(&a.superseded)
+                    .then_with(|| a.held.cmp(&b.held))
                     .then_with(|| a.latest_ts_ms.cmp(&b.latest_ts_ms))
                     // Last resort, so the pick never rests on hash order.
                     .then_with(|| b_key.cmp(a_key))
@@ -1064,9 +1082,33 @@ struct LaneAgg {
     compact_generations: Option<i64>,
     /// The latest row was served on a rewritten model.
     forced_latest: bool,
+    /// The conversation was compacted and carried on in another lane
+    /// since this one last spoke ([`LaneAgg::superseded_by`]).
+    superseded: bool,
 }
 
 impl LaneAgg {
+    /// Whether `row`, from another lane of the same session, shows that
+    /// the conversation was compacted and moved off this lane.
+    ///
+    /// Compacting can change the tool set, and so the lane. The old lane
+    /// then keeps its pre-compaction prompt as its latest, and being the
+    /// largest it stood in for the session until it left the window: a
+    /// session compacted from 968k to 92k still read 968k.
+    ///
+    /// The marker alone does not tell, because a fork copies the whole
+    /// conversation, first message included. A fork is at least as long
+    /// as what it copied, though, and a compacted conversation is
+    /// shorter. A row without a message count proves nothing.
+    fn superseded_by(&self, row: &DisplayRow) -> bool {
+        row.compact_generations.is_some_and(|marks| marks > 0)
+            && row.ts_ms - self.latest_ts_ms >= SUPERSEDED_AFTER_MS
+            && matches!(
+                (row.req_messages, self.req_messages),
+                (Some(now), Some(before)) if now < before
+            )
+    }
+
     /// Fold the next row in ts order: the last write is the latest
     /// row's value.
     fn add(&mut self, row: &DisplayRow, counts_as_request: bool) {
@@ -1100,6 +1142,8 @@ impl LaneAgg {
         self.req_messages = row.req_messages;
         self.compact_generations = row.compact_generations;
         self.forced_latest = row.forced_to.is_some();
+        // Speaking again is proof the lane was not left behind.
+        self.superseded = false;
     }
 }
 
@@ -3025,6 +3069,57 @@ mod tests {
             assert_eq!(session.latest_ts_ms, mins_ago(3));
             assert_eq!(session.lane_requests, 2);
         }
+    }
+
+    /// A compaction that changes the tool set moves the conversation to a
+    /// new lane, and the row follows it there although the old lane's
+    /// prompt was far larger. Seen on a session compacted from 968k to
+    /// 92k whose row still read 968k.
+    ///
+    /// The other cases are the ones that must stay on the large lane.
+    #[test]
+    fn a_compaction_onto_a_new_lane_leaves_the_old_one_behind() {
+        let lane_row = |at: i64, tools: &str, read: i64, msgs: Option<i64>, marks: i64| {
+            let mut row = display_bare(mins_ago(at));
+            row.session_id = Some("ses-compacted".into());
+            row.tools_hash = Some(tools.into());
+            row.provider = Some("anthropic".into());
+            row.input = Some(0);
+            row.cache_read = Some(read);
+            row.cache_write_1h = Some(0);
+            row.req_messages = msgs;
+            row.compact_generations = (marks > 0).then_some(marks);
+            row
+        };
+        let old = |at: i64| lane_row(at, "old", 968_000, Some(377), 1);
+        let new = |at: i64| lane_row(at, "new", 92_000, Some(8), 1);
+        let now = |rows: &[DisplayRow]| {
+            let mut reversed = rows.to_vec();
+            reversed.reverse();
+            let read = agg(rows, rows.len() as i64).sessions[0].input_now;
+            let same = agg(&reversed, rows.len() as i64).sessions[0].input_now;
+            assert_eq!(read, same, "the pick rests on input order");
+            read
+        };
+
+        assert_eq!(now(&[old(30), new(28), new(20)]), Some(92_000));
+        // The first compaction: the old lane never carried the marker.
+        let unmarked = lane_row(30, "old", 968_000, Some(377), 0);
+        assert_eq!(now(&[unmarked, new(20)]), Some(92_000));
+
+        // Too soon to tell a compaction from a side task.
+        assert_eq!(now(&[old(30), new(28)]), Some(968_000));
+        // The old lane spoke again, so it was not left behind.
+        assert_eq!(now(&[old(30), new(20), old(19)]), Some(968_000));
+        // A fork carries the marker, and is longer than what it copied.
+        let fork = lane_row(20, "new", 92_000, Some(379), 1);
+        assert_eq!(now(&[old(30), fork]), Some(968_000));
+        // A subagent starts short, and without the marker.
+        let subagent = lane_row(20, "new", 92_000, Some(3), 0);
+        assert_eq!(now(&[old(30), subagent]), Some(968_000));
+        // An unrecorded message count is not a short conversation.
+        let unknown = lane_row(20, "new", 92_000, None, 1);
+        assert_eq!(now(&[old(30), unknown]), Some(968_000));
     }
 
     /// Session labels arrive as data, keyed by session id exactly like

@@ -104,6 +104,17 @@ A session's row MUST NOT take them from the requested model.
 > A context window belongs to the model that served, not to the one that was asked for.
 > The model a request was routed to is the nearest thing to it before any response names one.
 
+A session's context size, message count and compaction count MUST be read from its main lane, which is the lane whose latest measurement holds the largest prompt, the more recent winning a tie.
+A lane that a compaction has left behind MUST NOT be the main lane while the session has another.
+A lane MUST be taken as left behind where, at least five minutes after its latest measurement, another lane of the same raw session records a request that carries a compaction marker and has fewer messages.
+A later measurement on a lane left behind MUST make it eligible again.
+Where either message count was not recorded, the lane MUST NOT be taken as left behind.
+
+> [!NOTE]
+> Compacting can change a session's tool set, and with it the lane, so the old lane would otherwise show its size from before the compaction until it left the window.
+> The marker is not enough by itself, because a fork copies it along with the conversation; a fork is never shorter than its original.
+> A lane is also silent while its side tasks run, which is what the five minutes allow for.
+
 A session detail MUST show the requested, effective and served models separately.
 A session detail MUST show the served one as absent where the response named no model.
 

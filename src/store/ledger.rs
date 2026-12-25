@@ -1867,7 +1867,8 @@ fn read_meter_row(row: &rusqlite::Row<'_>) -> Result<MeterRow> {
 ///   renders the TTL tiers separately.
 /// - `tools_hash` — the lane key's second half (`session_id` +
 ///   `tools_hash`), so each session's row reads its MAIN lane: the one
-///   whose latest row holds the largest prompt. Without it the latest
+///   whose latest row holds the largest prompt, passing over any a
+///   compaction left behind. Without it the latest
 ///   row of any lane stood in for the session, and a subagent or a
 ///   utility call landing last moved ctx, model, prompt and idle to a
 ///   lane that is not the conversation — on the real log 95 of 129
